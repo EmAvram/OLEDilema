@@ -1,0 +1,794 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace OLEDGuard
+{
+    /// <summary>The hidden window that receives raw input; it also holds the application logic.</summary>
+    internal class TrayApp : Form
+    {
+        enum State { Watching, Fading, Black }
+
+        public static readonly int MsgShowSettings = Native.RegisterWindowMessage("OLEDGuard.ShowSettings");
+        public static readonly int MsgBlack = Native.RegisterWindowMessage("OLEDGuard.Black");
+        public static readonly int MsgAllOff = Native.RegisterWindowMessage("OLEDGuard.AllOff");
+        public static readonly int MsgQuit = Native.RegisterWindowMessage("OLEDGuard.Quit");
+
+        public const string HostTitle = "OLEDGuardHost";
+        // While watching, a few seconds more or less do not matter, so we check rarely.
+        const int WatchTick = 2000, FadeTick = 40, BlackTick = 1000;
+        const int ClickGraceMs = 400;  // clicks only reach us on the black screen, so a shorter wait is enough
+        const int GraceMs = 1000;      // after "Black out now", ignore the click/key that gave the command
+
+        Settings cfg;
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly Timer timer = new Timer();
+        Icon iconOn, iconPaused;
+        bool iconsLight;
+        readonly List<Overlay> overlays = new List<Overlay>();
+        readonly Dictionary<IntPtr, Point> movedToasts = new Dictionary<IntPtr, Point>();   // bottom right corner before the move
+        readonly ToolStripMenuItem miStatus, miBlack, miPause, miResume, miLog, miOpenLog;
+
+        State state = State.Watching;
+        int forgottenPauseMs = 4 * 3600 * 1000;     // longer than almost any movie
+        DateTime pausedUntil = DateTime.MinValue;   // MaxValue = until resumed by hand
+        uint lastActivity;        // last real activity: keys, mouse moved, controller buttons
+        uint lastOledUse;         // last click, scroll or key on a protected monitor
+        uint lastOledMouse;       // last mouse movement over a protected monitor
+        bool unusedMode;          // going black because the work is on another monitor: activity there does not cancel the warning
+        List<MonitorInfo> targets;    // cached; null = recalculate
+        List<Rectangle> oledBounds = new List<Rectangle>();
+        uint stateStart;
+        readonly InputReader input;
+        uint lastSystemInput;     // last value seen in the Windows counter
+        uint noiseStart;
+        bool noiseOn, noisy;      // the Windows counter keeps growing for no reason
+        uint moveStart;
+        int moveSum;
+        bool trimPending = true;  // once after startup and after the settings window closes
+        bool standbySent, locked;
+        bool displayOn = true;
+        uint lockTimer;           // the lock, or the last time the monitors lit up while locked
+        int lockWait;             // wait before standby; grows if something wakes them right away
+        int lockWaitMin = 75000;  // a little over the Windows minute, so Windows goes first
+        uint lockStandbyAt;           // when we requested standby; 0 = not requested, or someone woke them
+        bool dimRequested, quitting;
+        bool coverAll;            // black on all monitors, not only the protected ones
+        SettingsForm settingsForm;
+        readonly uint[] padPacket = new uint[4];
+        readonly bool[] padPresent = new bool[4];
+        uint lastPadPoll, lastPadScan, lastTopmost;
+
+        public TrayApp(bool showWelcome, bool startBlack)
+        {
+            Text = HostTitle;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            Touch();
+            // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
+            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastTopmost = Native.Now() - 60000;
+
+            cfg = Settings.Load();
+            bool sure = true;
+            if (cfg == null || cfg.Monitors.Count == 0)      // missing or broken file: without monitors nothing would be protected
+            {
+                if (cfg == null) cfg = new Settings();
+                sure = PickDefaultMonitors();
+                cfg.Save();
+            }
+            Log.Enabled = cfg.LogEnabled;
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            miStatus = new ToolStripMenuItem(""); miStatus.Enabled = false;
+            miBlack = new ToolStripMenuItem("Black out monitor now", null, delegate { ToggleBlack(false); });
+            ToolStripMenuItem all = new ToolStripMenuItem("All monitors");
+            all.DropDownItems.Add("Black out", null, delegate { ToggleBlack(true); });
+            all.DropDownItems.Add("Power off", null, delegate { AllOff(); });
+            miPause = new ToolStripMenuItem("Pause");
+            AddPause("30 minutes", 30);
+            AddPause("1 hour", 60);
+            AddPause("2 hours", 120);
+            AddPause("3 hours", 180);
+            miPause.DropDownItems.Add(new ToolStripSeparator());
+            AddPause("Until I resume", 0);
+            miResume = new ToolStripMenuItem("Resume protection", null, delegate { Resume(); });
+            menu.Items.Add(miStatus);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miBlack);
+            menu.Items.Add(all);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miPause);
+            menu.Items.Add(miResume);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Settings…", null, delegate { OpenSettings(); });
+            miLog = new ToolStripMenuItem("Log", null, delegate { ToggleLog(); });
+            miOpenLog = new ToolStripMenuItem("Open log", null, delegate { OpenLog(); });
+            menu.Items.Add(miLog);
+            menu.Items.Add(miOpenLog);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit OLEDGuard", null, delegate { Quit(); });
+            StyleMenus(menu);
+            menu.Opening += delegate { RefreshMenu(); };
+
+            tray.ContextMenuStrip = menu;
+            MakeIcons(Theme.TaskbarIsLight());
+            tray.Text = "OLEDGuard";
+            tray.DoubleClick += delegate { ToggleBlack(false); };
+            tray.Visible = true;
+
+            CreateHandle();            // no Show(): the window stays hidden
+            lastSystemInput = Native.LastInputTick();
+            input = new InputReader(OnInputThread);
+            Guid display = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");   // GUID_CONSOLE_DISPLAY_STATE
+            Native.RegisterPowerSettingNotification(Handle, ref display, 0);
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            SystemEvents.SessionSwitch += OnSession;
+            SystemEvents.UserPreferenceChanged += OnPreference;
+            SystemEvents.PowerModeChanged += OnPower;
+
+            if (Native.SessionLocked()) StartLocked();
+            MonitorControl.Init(cfg);
+
+            timer.Tick += delegate { Tick(); };
+            timer.Interval = WatchTick;
+            timer.Start();
+            Log.Write("Started. Protected monitors: " + string.Join(",", cfg.Monitors.ToArray()));
+
+            if (startBlack) ToggleBlack(false);
+            else if (!sure) OpenSettings();
+            else if (showWelcome)
+                tray.ShowBalloonTip(8000, "OLEDGuard is active",
+                    "Double-click the icon to black out the monitor, double-click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
+        }
+
+        static void StyleMenus(ToolStripDropDownMenu menu)
+        {
+            Theme.StyleMenu(menu);
+            menu.ShowImageMargin = false;
+            menu.Padding = new Padding(2, 4, 2, 4);
+            foreach (ToolStripItem i in menu.Items)
+            {
+                ToolStripMenuItem m = i as ToolStripMenuItem;
+                if (m == null) continue;
+                m.Padding = new Padding(4, 3, 4, 3);
+                if (m.HasDropDownItems) StyleMenus((ToolStripDropDownMenu)m.DropDown);
+            }
+        }
+
+        void AddPause(string text, int minutes)
+        {
+            miPause.DropDownItems.Add(text, null, delegate { Pause(minutes); });
+        }
+
+        bool PickDefaultMonitors()
+        {
+            List<MonitorInfo> all = MonitorInfo.All();
+            foreach (MonitorInfo m in all) if (m.LooksOled) cfg.Monitors.Add(m.Id);
+            if (cfg.Monitors.Count > 0) return true;
+            // Unknown name: suggest the ultrawide, otherwise the primary monitor, and ask for confirmation.
+            foreach (MonitorInfo m in all) if (m.Bounds.Width > 2 * m.Bounds.Height) cfg.Monitors.Add(m.Id);
+            if (cfg.Monitors.Count > 0) return false;
+            foreach (MonitorInfo m in all) if (m.Primary) cfg.Monitors.Add(m.Id);
+            return false;
+        }
+
+        List<MonitorInfo> Targets()
+        {
+            if (targets == null)
+            {
+                targets = FindTargets();
+                oledBounds = targets.ConvertAll(delegate(MonitorInfo m) { return m.Bounds; });
+            }
+            return targets;
+        }
+
+        List<MonitorInfo> FindTargets()
+        {
+            return MonitorInfo.All().FindAll(delegate(MonitorInfo m) { return cfg.Monitors.Contains(m.Id); });
+        }
+
+        // ---------------------------------------------------------------- states
+
+        bool Paused { get { return DateTime.Now < pausedUntil; } }
+
+        bool FullscreenOnOled()
+        {
+            return Targets().Exists(delegate(MonitorInfo m) { return Native.IsFullscreenOn(m.Bounds); });
+        }
+
+        double LimitMinutes() { return FullscreenOnOled() ? cfg.FullscreenMinutes : cfg.IdleMinutes; }
+
+        void Touch() { lastActivity = lastOledUse = Native.Now(); }
+
+        bool OnOled(Rectangle r)
+        {
+            return oledBounds.Exists(delegate(Rectangle b) { return b.IntersectsWith(r); });
+        }
+
+        bool CursorOnOled()
+        {
+            Native.POINT p;
+            return Native.GetCursorPos(out p) && OnOled(new Rectangle(p.X, p.Y, 1, 1));
+        }
+
+        bool FocusOnOled()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            // The desktop spans all monitors, so there the mouse decides.
+            if (h == IntPtr.Zero || Native.IsDesktop(h)) return CursorOnOled();
+            return OnOled(Screen.FromHandle(h).Bounds);
+        }
+
+        /// <summary>
+        /// A key wakes the screen you type on: a protected monitor stays black while you work on another, however it went black.
+        /// If all are protected, any key wakes them, otherwise you would type without seeing anything.
+        /// </summary>
+        bool KeyIsForOled() { return FocusOnOled() || Targets().Count >= Screen.AllScreens.Length; }
+
+        bool MouseJustOnOled() { return Native.Diff(Native.Now(), lastOledMouse) < 5000 && CursorOnOled(); }
+
+        int IdleMs() { return Math.Max(0, Native.Diff(Native.Now(), lastActivity)); }
+
+        /// <summary>
+        /// Windows recorded input that we did not receive directly (e.g. typing in a window started as administrator).
+        /// The counter alone cannot be trusted: a noisy device can increase it forever,
+        /// in which case we ignore it until it calms down.
+        /// </summary>
+        bool UnexplainedInput(uint now)
+        {
+            uint last = Native.LastInputTick();
+            bool changed = last != lastSystemInput;
+            lastSystemInput = last;
+            bool wasNoisy = noisy;
+            bool quiet = Native.Diff(now, last) >= 500;
+            if (quiet) noisy = noiseOn = false;
+            if (!changed || Math.Abs(Native.Diff(input.LastRaw, last)) <= input.Period + 400) return false;
+            if (!quiet)
+            {
+                if (!noiseOn) { noiseOn = true; noiseStart = now; }
+                else if (Native.Diff(now, noiseStart) > 3000) noisy = true;
+            }
+            return !wasNoisy && !noisy;
+        }
+
+        void Tick()
+        {
+            uint now = Native.Now();
+            PollGamepads(now);
+            bool unexplained = UnexplainedInput(now);
+            if (locked) TickLocked(now);
+            if (unexplained && state != State.Black)
+            {
+                lastActivity = now;
+                if (FocusOnOled()) lastOledUse = now;
+            }
+
+            if (state == State.Watching)
+            {
+                // A forgotten "Until I resume" pause: after this many hours without activity nobody is at the PC.
+                if (pausedUntil == DateTime.MaxValue && IdleMs() >= forgottenPauseMs) Resume("forgotten pause");
+                bool paused = Paused;
+                UpdateIcon();
+                string tip = "OLEDGuard - " + (paused ? PauseText() : "active");
+                if (tray.Text != tip) tray.Text = tip;
+                if (trimPending) { trimPending = false; Native.TrimMemory(); }
+                if (paused || locked) return;
+                Targets();
+                // "Is something full screen?" is only checked once the shortest interval has already passed.
+                bool idleDue = IdleMs() >= FadeStart(Math.Min(cfg.IdleMinutes, cfg.FullscreenMinutes));
+                bool unusedDue = cfg.UnusedMinutes > 0 && Native.Diff(now, lastOledUse) >= FadeStart(cfg.UnusedMinutes);
+                if (!idleDue && !unusedDue) return;
+                bool full = FullscreenOnOled();
+                if (IdleMs() >= FadeStart(full ? cfg.FullscreenMinutes : cfg.IdleMinutes)) StartFade(false);
+                // A movie on the OLED while you work elsewhere gets at least the movie time.
+                else if (unusedDue && (!full || Native.Diff(now, lastOledUse) >= FadeStart(cfg.FullscreenMinutes)))
+                    StartFade(true);
+            }
+            else if (state == State.Fading)
+            {
+                if (Native.Diff(unusedMode ? lastOledUse : lastActivity, stateStart) > 0)
+                {
+                    Wake("activity during the warning");
+                    return;
+                }
+                double t = Native.Diff(now, stateStart) / (cfg.FadeSeconds * 1000.0);
+                if (t >= 1) GoBlack(unusedMode ? "working on another monitor" : "idle");
+                else foreach (Overlay o in overlays) o.SetAlpha(t);
+            }
+            else TickBlack(now, unexplained);
+        }
+
+        /// <summary>
+        /// We cannot draw black over the lock screen and do not receive its keys, so we request standby for all monitors.
+        /// Windows wakes them on any key by itself. It usually turns them off by itself too, but a connected
+        /// controller can prevent that.
+        /// </summary>
+        void TickLocked(uint now)
+        {
+            if (!displayOn) return;
+            // The standby we requested did not hold (usually because of a controller), so only brightness is left.
+            bool dimDue = cfg.DimWhenLocked && !dimRequested && lockStandbyAt != 0 && Native.Diff(now, lockStandbyAt) >= 4000;
+            bool offDue = Native.Diff(now, lockTimer) >= lockWait;
+            if (!dimDue && !offDue) return;
+            if (!Native.SessionLocked()) { EndLocked(); return; }      // the unlock event was missed
+            if (dimDue)
+            {
+                dimRequested = true;
+                MonitorControl.Dim(Targets().ConvertAll(delegate(MonitorInfo m) { return m.Id; }));
+            }
+            if (!offDue) return;
+            lockTimer = lockStandbyAt = now;
+            Log.Write("PC locked: standby for all monitors");
+            MonitorsOff();
+        }
+
+        void StartLocked()
+        {
+            locked = true;
+            dimRequested = false;
+            lockTimer = Native.Now();
+            lockWait = lockWaitMin;
+            lockStandbyAt = 0;
+        }
+
+        void EndLocked()
+        {
+            locked = false;
+            MonitorControl.Restore();
+            Touch();
+        }
+
+        void OnDisplayPower(int d)
+        {
+            Log.Write("Windows: monitors " + (d == 0 ? "off" : d == 1 ? "on" : "dimmed"));
+            bool on = d != 0;
+            if (on == displayOn) return;
+            displayOn = on;
+            if (on) standbySent = false;      // while Windows had them off, the command may not have reached the monitor
+            if (!on || !locked) return;
+            uint now = Native.Now();
+            // They lit up right after we turned them off: not a person. Try less often, so the monitors do not flicker.
+            if (lockStandbyAt != 0 && Native.Diff(now, lockStandbyAt) < 10000) lockWait = Math.Min(lockWait * 2, lockWaitMin * 8);
+            else { lockWait = lockWaitMin; lockStandbyAt = 0; }
+            lockTimer = now;
+        }
+
+        void TickBlack(uint now, bool unexplained)
+        {
+            if (Native.Diff(now, stateStart) < GraceMs)
+            {
+                // Only in the first part of the grace period, so the Esc we send does not wake the screen.
+                if (Native.Diff(now, stateStart) < GraceMs - 400
+                    && (!unusedMode || FocusOnOled()) && Native.DismissShellPanel())
+                    Log.Write("Windows panel closed (Start/Search)");
+                return;
+            }
+            if (timer.Interval != BlackTick) timer.Interval = BlackTick;
+            // We do not know what it was, so better to wake than to leave you with a black screen.
+            if (unexplained)
+            {
+                if (KeyIsForOled()) { Wake("unknown input"); return; }
+                UncoverOthers("unknown input", GraceMs);
+                if (state != State.Black) return;
+            }
+
+            if (Native.Diff(now, lastTopmost) >= 1000)
+            {
+                lastTopmost = now;
+                foreach (Overlay o in overlays) o.Place();
+                MoveToasts();
+            }
+
+            int black = Native.Diff(now, stateStart);
+            if (cfg.Standby && !standbySent && (black >= cfg.StandbyMinutes * 60000 || (black >= 10000 && SomethingAbove())))
+            {
+                standbySent = true;
+                MonitorControl.Standby(Targets().ConvertAll(delegate(MonitorInfo m) { return m.Id; }));
+            }
+        }
+
+        /// <summary>The black does not cover such a window, but standby does, so we stop waiting.</summary>
+        bool SomethingAbove()
+        {
+            return Targets().Exists(delegate(MonitorInfo m) { return Native.AnyAboveBlack(m.Bounds); });
+        }
+
+        /// <summary>Milliseconds until dimming starts, so that full black comes exactly on time.</summary>
+        double FadeStart(double minutes)
+        {
+            double limit = minutes * 60000;
+            return limit - Math.Min(cfg.FadeSeconds * 1000, limit / 2);
+        }
+
+        void StartFade(bool unused)
+        {
+            if (!ShowOverlays()) return;
+            unusedMode = unused;
+            stateStart = Native.Now();
+            state = State.Fading;
+            SetPace(FadeTick, InputReader.Fast);
+        }
+
+        bool ShowOverlays()
+        {
+            CloseOverlays();
+            foreach (MonitorInfo m in coverAll ? MonitorInfo.All() : Targets())
+            {
+                Overlay o = new Overlay();
+                Rectangle where = m.Bounds;
+                o.Clicked += delegate
+                {
+                    if (!cfg.MouseClickWakes) return;
+                    if (OnOled(where)) WakeByUser("click", ClickGraceMs);
+                    else UncoverOthers("click", ClickGraceMs);
+                };
+                // A way out if the keyboard stops responding.
+                o.DoubleClicked += delegate
+                {
+                    if (OnOled(where)) WakeByUser("double-click", ClickGraceMs);
+                    else UncoverOthers("double-click", ClickGraceMs);
+                };
+                o.ShowOn(m.Bounds);
+                overlays.Add(o);
+            }
+            return overlays.Count > 0;
+        }
+
+        void GoBlack(string reason)
+        {
+            if (state == State.Watching && !ShowOverlays()) return;
+            foreach (Overlay o in overlays) o.MakeSolid();
+            state = State.Black;
+            stateStart = Native.Now();
+            standbySent = false;
+            SetPace(200, InputReader.Fast);      // more often in the first second, for open Windows panels
+            tray.Text = "OLEDGuard - " + BlackText();
+            Log.Write("Black (" + reason + ")");
+        }
+
+        void Wake(string reason)
+        {
+            if (state == State.Watching) return;
+            Log.Write((state == State.Black ? "Woken (" : "Cancelled (") + reason + ")");
+            CloseOverlays();
+            coverAll = false;
+            unusedMode = false;
+            state = State.Watching;
+            MonitorControl.WakeUp();
+            Touch();
+            SetPace(WatchTick, InputReader.Slow);
+        }
+
+        void SetPace(int tick, int read)
+        {
+            timer.Interval = tick;
+            input.Period = read;
+        }
+
+        /// <summary>
+        /// An alarm, a call or a notification waiting for an answer would stay lit above the black. Move it to a lit monitor,
+        /// where it can be seen and closed; if all are black, off-screen until one wakes up.
+        /// </summary>
+        void MoveToasts()
+        {
+            foreach (IntPtr h in Native.Toasts())
+            {
+                Native.RECT r;
+                if (!Native.GetWindowRect(h, out r)) continue;
+                Rectangle where = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                if (!overlays.Exists(delegate(Overlay o) { return o.Bounds.IntersectsWith(where); })) continue;
+                if (!movedToasts.ContainsKey(h)) movedToasts[h] = new Point(r.Right, r.Bottom);
+                Screen lit = LitScreen();
+                if (lit != null) Native.MoveCorner(h, lit.WorkingArea.Right, lit.WorkingArea.Bottom);
+                else Native.MoveCorner(h, SystemInformation.VirtualScreen.Right + where.Width + 50, r.Bottom);
+                Log.Write("Notification moved " + (lit != null ? "to a lit monitor" : "off-screen"));
+            }
+        }
+
+        /// <summary>The lit monitor you work on or, if unknown, the first lit one.</summary>
+        Screen LitScreen()
+        {
+            Predicate<Screen> isLit = delegate(Screen s)
+            {
+                return !overlays.Exists(delegate(Overlay o) { return o.Bounds.IntersectsWith(s.Bounds); });
+            };
+            Screen active = Screen.FromHandle(Native.GetForegroundWindow());
+            return isLit(active) ? active : Array.Find(Screen.AllScreens, isLit);
+        }
+
+        void RestoreToasts()
+        {
+            foreach (KeyValuePair<IntPtr, Point> t in movedToasts) Native.MoveCorner(t.Key, t.Value.X, t.Value.Y);
+            movedToasts.Clear();
+        }
+
+        void CloseOverlays()
+        {
+            RestoreToasts();
+            foreach (Overlay o in overlays) { o.Close(); o.Dispose(); }
+            overlays.Clear();
+        }
+
+        // ---------------------------------------------------------------- input
+
+        void OnInputThread(InputBatch b)
+        {
+            try { BeginInvoke(new Action<InputBatch>(OnInput), b); }
+            catch (InvalidOperationException) { }      // the window is just closing
+        }
+
+        void OnInput(InputBatch b)
+        {
+            uint now = Native.Now();
+            if (b.MouseButton || b.MouseMove > 0) OnMouse(now, b.MouseButton, b.MouseMove);
+            if (b.PadButton && cfg.GamepadIsActivity)
+            {
+                Touch();
+                WakeByUser("controller");
+            }
+            if (b.Key)
+            {
+                if (KeyIsForOled()) WakeByUser("keyboard");
+                else UncoverOthers("keyboard", GraceMs);
+                lastActivity = now;
+                // During the warning any key counts while the mouse is on it: one extra cancel does no harm.
+                if (FocusOnOled() || (state == State.Fading && MouseJustOnOled())) lastOledUse = now;
+            }
+            // The mouse can land on the OLED while you type on another monitor, so letters are not enough to wake it.
+            if (b.Tap && MouseJustOnOled()) WakeByUser("Shift, Ctrl or Alt with the mouse on it");
+        }
+
+        void OnMouse(uint now, bool button, int move)
+        {
+            // A few pixels per second = a jittery sensor or a bumped desk, not activity.
+            if (Native.Diff(now, moveStart) > 1000) { moveStart = now; moveSum = 0; }
+            moveSum += move;
+            if (!button && moveSum < 8) return;
+            lastActivity = now;
+            if (CursorOnOled())
+            {
+                lastOledMouse = now;
+                if (button) lastOledUse = now;     // movement does not count: the cursor often crosses the middle screen
+            }
+        }
+
+        void WakeByUser(string reason, int grace = GraceMs)
+        {
+            if (state == State.Black && Native.Diff(Native.Now(), stateStart) >= grace) Wake(reason);
+        }
+
+        /// <summary>After "All monitors": wakes only the unprotected monitors; the protected ones wait until they are used.</summary>
+        void UncoverOthers(string reason, int grace)
+        {
+            if (!coverAll || state != State.Black || Native.Diff(Native.Now(), stateStart) < grace) return;
+            Targets();
+            List<Overlay> others = overlays.FindAll(delegate(Overlay o) { return !OnOled(o.Bounds); });
+            if (others.Count == overlays.Count) { Wake(reason); return; }
+            coverAll = false;
+            RestoreToasts();           // the ones moved off-screen come back and land on a lit monitor
+            lastTopmost = Native.Now() - 1000;
+            foreach (Overlay o in others) { overlays.Remove(o); o.Close(); o.Dispose(); }
+            tray.Text = "OLEDGuard - " + BlackText();
+            Log.Write("Unprotected monitors woken (" + reason + ")");
+        }
+
+        void PollGamepads(uint now)
+        {
+            if (!cfg.GamepadIsActivity || Native.Diff(now, lastPadPoll) < 200) return;
+            lastPadPoll = now;
+            bool scan = Native.Diff(now, lastPadScan) > 5000;   // empty slots are slow, so check them rarely
+            if (scan) lastPadScan = now;
+            for (int i = 0; i < 4; i++)
+            {
+                if (!padPresent[i] && !scan) continue;
+                Native.XINPUT_STATE s;
+                padPresent[i] = Native.XInputGetState(i, out s) == 0;
+                if (!padPresent[i] || s.Packet == padPacket[i]) continue;
+                padPacket[i] = s.Packet;
+                bool button = s.Buttons != 0 || s.LeftTrigger > 60 || s.RightTrigger > 60;
+                bool stick = Big(s.LX) || Big(s.LY) || Big(s.RX) || Big(s.RY);
+                if (!button && !stick) continue;
+                if (button) WakeByUser("controller");
+                if (state != State.Black) Touch();
+            }
+        }
+
+        static bool Big(short v) { return Math.Abs((int)v) > 12000; }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == MsgShowSettings) { OpenSettings(); return; }
+            else if (m.Msg == MsgBlack) { if (state != State.Black) ToggleBlack(false); return; }
+            else if (m.Msg == MsgAllOff) { AllOff(); return; }
+            else if (m.Msg == 0x218 && m.WParam.ToInt64() == 0x8013)      // PBT_POWERSETTINGCHANGE
+            {
+                OnDisplayPower(Marshal.ReadInt32(m.LParam, 20));
+            }
+            else if (m.Msg == MsgQuit) { Quit(); return; }
+            else if (m.Msg == 0x16 && m.WParam != IntPtr.Zero) MonitorControl.RestoreNow(4000);    // WM_ENDSESSION: the PC is shutting down
+            base.WndProc(ref m);
+        }
+
+        // ---------------------------------------------------------------- Windows events
+
+        /// <summary>Windows tells us when the theme changes, so there is no need to poll it.</summary>
+        void OnPreference(object sender, UserPreferenceChangedEventArgs e)
+        {
+            bool light = Theme.TaskbarIsLight();
+            if (light != iconsLight) MakeIcons(light);
+        }
+
+        void MakeIcons(bool light)
+        {
+            Icon oldOn = iconOn, oldPaused = iconPaused;
+            int size = SystemInformation.SmallIconSize.Width;
+            iconOn = IconArt.Make(size, IconArt.Mode.Active, light);
+            iconPaused = IconArt.Make(size, IconArt.Mode.Paused, light);
+            iconsLight = light;
+            UpdateIcon();
+            if (oldOn != null) { oldOn.Dispose(); oldPaused.Dispose(); }
+        }
+
+        void UpdateIcon()
+        {
+            Icon want = Paused ? iconPaused : iconOn;
+            if (tray.Icon != want) tray.Icon = want;
+        }
+
+        void OnDisplayChanged(object sender, EventArgs e)
+        {
+            targets = null;
+            if (!locked) MonitorControl.Restore();     // a monitor disconnected while dimmed may be back
+            if (state != State.Black) MonitorControl.CheckAwake(cfg.Monitors);      // or while in standby
+            if (state == State.Fading) Wake("monitor configuration changed");
+            else if (state == State.Black)
+            {
+                // Monitors can come back in other positions after standby; put the black back in place.
+                if (ShowOverlays()) foreach (Overlay o in overlays) o.MakeSolid();
+            }
+        }
+
+        void OnSession(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock)
+            {
+                StartLocked();
+                Wake("PC locked");
+            }
+            else if (e.Reason == SessionSwitchReason.SessionUnlock) EndLocked();
+            else if (e.Reason == SessionSwitchReason.ConsoleDisconnect) MonitorControl.Restore();   // another user on the same PC
+        }
+
+        void OnPower(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.Resume) return;
+            Wake("resume from sleep");
+            if (!locked) MonitorControl.Restore();
+            Touch();
+        }
+
+        // ---------------------------------------------------------------- commands
+
+        void ToggleBlack(bool all)
+        {
+            bool wasBlack = state == State.Black && (coverAll || !all);     // the menu says "Wake", so wake everything
+            Wake("command");
+            if (wasBlack) return;
+            coverAll = all;
+            GoBlack(all ? "command, all monitors" : "command");
+        }
+
+        void AllOff()
+        {
+            Wake("command");
+            coverAll = true;
+            GoBlack("all off");
+            Timer t = new Timer();
+            t.Interval = 1000;         // let the menu click finish, otherwise it would wake them again
+            t.Tick += delegate { t.Dispose(); if (state == State.Black) MonitorsOff(); };
+            t.Start();
+        }
+
+        void MonitorsOff()
+        {
+            Native.PostMessage(Handle, Native.WM_SYSCOMMAND, new IntPtr(Native.SC_MONITORPOWER), new IntPtr(2));
+        }
+
+        void Pause(int minutes)
+        {
+            Wake("pause");
+            pausedUntil = minutes == 0 ? DateTime.MaxValue : DateTime.Now.AddMinutes(minutes);
+            Log.Write("Paused " + (minutes == 0 ? "until resumed" : minutes + " min"));
+        }
+
+        void Resume(string reason = null)
+        {
+            pausedUntil = DateTime.MinValue;
+            Touch();
+            Log.Write("Protection resumed" + (reason == null ? "" : " (" + reason + ")"));
+        }
+
+        string PauseText()
+        {
+            return pausedUntil == DateTime.MaxValue ? "paused until you resume"
+                : "paused until " + pausedUntil.ToString("HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        // How many are black now, not how many are chosen: "All monitors" also blacks out the others.
+        string BlackText() { return overlays.Count <= 1 ? "monitor black" : overlays.Count + " monitors black"; }
+
+        string StatusText()
+        {
+            if (state == State.Black) return BlackText();
+            if (Paused) return PauseText();
+            if (Targets().Count == 0) return "no protected monitor";
+            return "active, goes black after " + LimitMinutes().ToString("0.#") + " min";
+        }
+
+        void RefreshMenu()
+        {
+            Theme.LoadAccent();
+            string s = StatusText();
+            miStatus.Text = char.ToUpper(s[0]) + s.Substring(1);
+            int n = Targets().Count;
+            miBlack.Text = state == State.Black ? (overlays.Count <= 1 ? "Wake monitor" : "Wake monitors")
+                : n > 1 ? "Black out " + n + " monitors now" : "Black out monitor now";
+            miLog.Checked = miOpenLog.Visible = cfg.LogEnabled;
+            // The check mark column only takes up space when something is checked.
+            ((ContextMenuStrip)miLog.Owner).ShowCheckMargin = cfg.LogEnabled;
+            miPause.Visible = !Paused;
+            miResume.Visible = Paused;
+        }
+
+        void OpenSettings()
+        {
+            Wake("settings");
+            if (settingsForm == null)
+            {
+                settingsForm = new SettingsForm(cfg);
+                settingsForm.FormClosed += delegate { Log.Write("Settings: " + cfg); settingsForm.Dispose(); settingsForm = null; trimPending = true; };
+                settingsForm.Changed += delegate { targets = null; Touch(); };
+                settingsForm.Show();
+            }
+            settingsForm.Activate();
+            Native.SetForegroundWindow(settingsForm.Handle);
+        }
+
+        void ToggleLog()
+        {
+            cfg.LogEnabled = !cfg.LogEnabled;
+            cfg.Save();
+            if (!cfg.LogEnabled) Log.Write("Log off");
+            Log.Enabled = cfg.LogEnabled;
+            Log.Write("Log on. Settings: " + cfg);
+        }
+
+        void OpenLog()
+        {
+            if (System.IO.File.Exists(Log.FilePath))
+                System.Diagnostics.Process.Start("notepad.exe", "\"" + Log.FilePath + "\"");
+        }
+
+        void Quit()
+        {
+            if (quitting) return;      // --quit repeats the command while waiting
+            quitting = true;
+            Wake("exit");
+            timer.Stop();
+            MonitorControl.RestoreNow(4000);
+            input.Stop();
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            SystemEvents.SessionSwitch -= OnSession;
+            SystemEvents.UserPreferenceChanged -= OnPreference;
+            SystemEvents.PowerModeChanged -= OnPower;
+            tray.Visible = false;
+            tray.Dispose();
+            Log.Write("Stopped");
+            Application.ExitThread();
+        }
+    }
+}

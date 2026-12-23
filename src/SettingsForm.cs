@@ -1,0 +1,287 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace OLEDGuard
+{
+    internal class SettingsForm : Form
+    {
+        const int Edge = 20, CardWidth = 540;
+
+        const string Hint = "Changes apply immediately";
+
+        public event Action Changed;
+        bool loading = true;         // while the fields are filled in by code, nothing is saved
+        readonly Settings cfg;
+        readonly List<MonitorInfo> found = MonitorInfo.All();
+        readonly List<Toggle> monitorToggles = new List<Toggle>();
+        readonly NumberBox idle, full, unused, fade, standby;
+        readonly Button desktop;
+        readonly Toggle unusedOn, standbyOn, pad, click, startup, dim;
+        readonly Font small = new Font("Segoe UI", 8.5f);
+        readonly Font section = new Font("Segoe UI Semibold", 10f);
+        readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
+        int y = 14;          // current position in the window
+        Panel card;
+        int rowY;            // current position in the current card
+
+        public SettingsForm(Settings s)
+        {
+            cfg = s;
+            Theme.LoadAccent();
+            SuspendLayout();
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Text = "OLEDGuard - Settings";
+            Font = new Font("Segoe UI", 9.75f);
+            BackColor = Theme.Back;
+            ForeColor = Theme.Text;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            Icon = IconArt.Make(32, IconArt.Mode.App, false);
+
+            Section("Protected monitors");
+            foreach (MonitorInfo m in found)
+            {
+                Toggle t = new Toggle(m.Name, cfg.Monitors.Contains(m.Id));
+                monitorToggles.Add(t);
+                Row(m.Name, m.Bounds.Width + " × " + m.Bounds.Height + (m.Primary ? ", primary monitor" : ""), t, null);
+            }
+
+            Section("When it goes black");
+            idle = new NumberBox("When the PC is idle", cfg.IdleMinutes, 0.5m, 240, "min");
+            Row("When the PC is idle", "No keys, mouse or controller", null, idle);
+            full = new NumberBox("Full-screen movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
+            Row("During a full-screen movie or game", "Also with no keys, mouse or controller", null, full);
+            unusedOn = new Toggle("When you only use another monitor", cfg.UnusedMinutes > 0);
+            unused = new NumberBox("Minutes, other monitor", cfg.UnusedMinutes > 0 ? cfg.UnusedMinutes : new Settings().UnusedMinutes, 0.5m, 240, "min");
+            Row("When you only use another monitor", "No click, scroll or key on the protected one", unusedOn, unused);
+            fade = new NumberBox("Warning", cfg.FadeSeconds, 0, 60, "sec");
+            Row("Warning before going black", "The screen dims gradually; a click or key on it cancels", null, fade);
+            standbyOn = new Toggle("Then enter standby", cfg.Standby);
+            standby = new NumberBox("Minutes in black before standby", cfg.StandbyMinutes, 0, 600, "min");
+            Row("Then enter standby", "After this long in black; 0 = immediately", standbyOn, standby);
+
+            Section("When it wakes");
+            Row("On a key, when you work on it", "In a window on it, or Shift with the mouse on it", null, null);
+            click = new Toggle("On a click on the black screen", cfg.MouseClickWakes);
+            Row("On a click on the black screen", "A double-click always wakes it; mouse movement never does", click, null);
+            pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
+            Row("On controller buttons", "They also count as activity while you play", pad, null);
+
+            Section("General");
+            startup = new Toggle("Start with Windows", Startup.Enabled);
+            Row("Start with Windows", "Stays near the clock, with no window", startup, null);
+            desktop = MakeButton("", 0, 90, false);
+            desktop.Height = 28;
+            desktop.Click += delegate { CreateShortcut(); };
+            Row("Desktop shortcut", "Double-click it to black out the protected monitors", null, desktop);
+            dim = new Toggle("Lower brightness while the PC is locked", cfg.DimWhenLocked);
+            Row("Lower brightness while the PC is locked", "Only if standby does not hold; restored on unlock", dim, null);
+
+            unusedOn.CheckedChanged += delegate { unused.Enabled = unusedOn.Checked; };
+            standbyOn.CheckedChanged += delegate { standby.Enabled = standbyOn.Checked; };
+            unused.Enabled = unusedOn.Checked;
+            standby.Enabled = standbyOn.Checked;
+
+            y += 18;
+            Button defaults = MakeButton("Defaults", Edge, 130, false);
+            Button close = MakeButton("Close", Edge + CardWidth - 100, 100, true);
+            defaults.Click += delegate { Defaults(); };
+            close.Click += delegate { Close(); };
+            hint.Location = new Point(defaults.Right + 14, y + 8);
+            Controls.Add(hint);
+            CancelButton = close;        // Esc
+
+            foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
+            foreach (Toggle t in new[] { unusedOn, standbyOn, click, pad, dim }) t.CheckedChanged += delegate { Apply(); };
+            foreach (NumberBox n in new[] { idle, full, unused, fade, standby }) n.ValueChanged += Apply;
+            startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
+            RefreshSystem();
+            loading = false;
+            ClientSize = new Size(CardWidth + 2 * Edge, y + 32 + Edge);
+            ActiveControl = close;
+            ResumeLayout();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.DarkTitle(Handle);
+        }
+
+        /// <summary>A number typed but not confirmed yet is applied even if the window is closed right away.</summary>
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            Apply();
+        }
+
+        /// <summary>Startup and the shortcut can also change elsewhere (Task Manager, desktop): read again when the window is activated.</summary>
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            RefreshSystem();
+        }
+
+        void RefreshSystem()
+        {
+            bool before = loading;
+            loading = true;
+            startup.Checked = Startup.Enabled;
+            desktop.Text = DesktopShortcut.Exists ? "Recreate" : "Create";
+            loading = before;
+        }
+
+        void CreateShortcut()
+        {
+            bool ok = true;
+            try { DesktopShortcut.Create(); }
+            catch (Exception ex) { ok = false; Log.Write("Desktop shortcut: " + ex.Message); }
+            hint.Text = ok ? "Shortcut is on the desktop" : "Could not create the shortcut";
+            hint.ForeColor = ok ? Theme.Muted : Theme.Error;
+            RefreshSystem();
+        }
+
+        void OnMonitorToggled(object sender, EventArgs e)
+        {
+            if (loading) return;
+            bool none = !monitorToggles.Exists(delegate(Toggle t) { return t.Checked; });
+            if (none)
+            {
+                loading = true;
+                ((Toggle)sender).Checked = true;
+                loading = false;
+            }
+            hint.Text = none ? "Choose at least one monitor" : Hint;
+            hint.ForeColor = none ? Theme.Error : Theme.Muted;
+            if (!none) Apply();
+        }
+
+        void Section(string title)
+        {
+            Label l = MakeLabel(title, section, Theme.AccentText, Edge, y);
+            Controls.Add(l);
+            y += 26;
+            card = new Panel();
+            card.BackColor = Theme.Card;
+            card.SetBounds(Edge, y, CardWidth, 0);
+            Panel c = card;
+            c.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Theme.Border)) e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
+            };
+            Controls.Add(card);
+            rowY = 0;
+            y += 12;
+        }
+
+        void Row(string title, string detail, Toggle toggle, Control number)
+        {
+            const int h = 46;
+            if (rowY > 0)
+            {
+                Panel line = new Panel();
+                line.BackColor = Theme.Border;
+                line.SetBounds(14, rowY, CardWidth - 28, 1);
+                card.Controls.Add(line);
+            }
+            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 4);
+            card.Controls.Add(t);
+            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 24));
+            int right = CardWidth - 14;
+            if (toggle != null)
+            {
+                toggle.Location = new Point(right - toggle.Width, rowY + (h - toggle.Height) / 2 + 1);
+                card.Controls.Add(toggle);
+                t.Click += delegate { toggle.Checked = !toggle.Checked; };
+                right -= toggle.Width + 12;
+            }
+            if (number != null)
+            {
+                number.Location = new Point(right - number.Width, rowY + (h - number.Height) / 2 + 1);
+                card.Controls.Add(number);
+            }
+            if (toggle == null && number == null)
+            {
+                Label always = MakeLabel("always", Font, Theme.Muted, 0, 0);
+                always.AutoSize = false;
+                always.TextAlign = ContentAlignment.MiddleRight;
+                always.SetBounds(right - 100, rowY + 2, 104, h - 3);
+                card.Controls.Add(always);
+            }
+            rowY += h;
+            card.Height = rowY + 1;
+            y += h;
+        }
+
+        static Label MakeLabel(string text, Font font, Color color, int x, int top)
+        {
+            Label l = new Label();
+            l.Text = text; l.Font = font; l.ForeColor = color; l.AutoSize = true; l.Location = new Point(x, top);
+            return l;
+        }
+
+        Button MakeButton(string text, int x, int width, bool primary)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.BackColor = primary ? Theme.Accent : Theme.Input;
+            b.ForeColor = primary ? Theme.OnAccent : Theme.Text;
+            b.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.Border;
+            b.FlatAppearance.MouseOverBackColor = primary ? ControlPaint.Light(Theme.Accent, 0.2f) : Theme.Hover;
+            b.FlatAppearance.MouseDownBackColor = b.BackColor;
+            b.SetBounds(x, y, width, 32);
+            Controls.Add(b);
+            return b;
+        }
+
+        /// <summary>The chosen monitors and start with Windows stay unchanged.</summary>
+        void Defaults()
+        {
+            loading = true;
+            Settings d = new Settings();
+            idle.Value = (decimal)d.IdleMinutes;
+            full.Value = (decimal)d.FullscreenMinutes;
+            unused.Value = (decimal)d.UnusedMinutes;
+            unusedOn.Checked = d.UnusedMinutes > 0;
+            fade.Value = d.FadeSeconds;
+            standbyOn.Checked = d.Standby;
+            standby.Value = (decimal)d.StandbyMinutes;
+            click.Checked = d.MouseClickWakes;
+            pad.Checked = d.GamepadIsActivity;
+            dim.Checked = d.DimWhenLocked;
+            loading = false;
+            Apply();
+        }
+
+        void Apply()
+        {
+            if (loading) return;
+            loading = true;              // reading a field can confirm it, which would call us again
+            List<string> ids = new List<string>();
+            for (int i = 0; i < found.Count; i++)
+                if (monitorToggles[i].Checked && !ids.Contains(found[i].Id)) ids.Add(found[i].Id);
+            // Keeps monitors chosen earlier that are disconnected now.
+            foreach (string id in cfg.Monitors)
+                if (!ids.Contains(id) && !found.Exists(delegate(MonitorInfo m) { return m.Id == id; })) ids.Add(id);
+            cfg.Monitors = ids;
+            cfg.IdleMinutes = (double)idle.Value;
+            cfg.FullscreenMinutes = (double)full.Value;
+            cfg.UnusedMinutes = unusedOn.Checked ? (double)unused.Value : 0;
+            cfg.FadeSeconds = (int)fade.Value;
+            cfg.Standby = standbyOn.Checked;
+            cfg.StandbyMinutes = (double)standby.Value;
+            cfg.GamepadIsActivity = pad.Checked;
+            cfg.MouseClickWakes = click.Checked;
+            cfg.DimWhenLocked = dim.Checked;
+            cfg.Save();
+            loading = false;
+            if (Changed != null) Changed();
+        }
+    }
+}

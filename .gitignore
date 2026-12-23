@@ -1,0 +1,6 @@
+# Built with build.ps1; published under Releases
+*.exe
+# Settings and log of this PC
+settings.ini
+settings.ini.tmp
+log.txt

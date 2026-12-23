@@ -1,0 +1,78 @@
+# OLEDGuard
+
+A small Windows tray app that protects OLED monitors from burn-in.
+
+Windows does not turn the screen off while a movie or a game is running, and a connected controller can keep it on for
+good. OLEDGuard blacks out the monitors you choose anyway, and leaves the others alone.
+
+<img src="docs/settings.png" width="420" alt="OLEDGuard settings window">
+
+## What it does
+
+1. **Dims, then goes black** after 5 minutes without input (10 for a full-screen movie or game). On an OLED, black means
+   the pixels are off.
+2. **Also when you only work on another monitor**: 5 minutes without a click, scroll or key on the protected one.
+3. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
+   chance to run its own maintenance (pixel refresh).
+4. **While the PC is locked**, asks for standby; if something wakes the screens right away, lowers the brightness until you
+   unlock.
+
+All times can be changed.
+
+## Waking the monitor
+
+| Action | Wakes it |
+|---|---|
+| Double-click on the black screen | Always |
+| Single click on it | Optional, off by default |
+| A key, when the active window is on it | Always |
+| Shift, Ctrl or Alt alone, right after moving the mouse onto it | Always |
+| Controller button | On by default |
+| Mouse movement, or typing on another monitor | Never |
+
+If every monitor is protected, any key wakes them all.
+
+## Install
+
+Requires Windows 10 or 11 (64-bit). There is nothing else to install.
+
+1. Download `OLEDGuard.exe` from [Releases](../../releases) and put it in a folder of its own.
+2. Run it. The app is not signed, so Windows may show a SmartScreen warning.
+3. Right-click the moon icon near the clock, open **Settings…**, check which monitors are protected and turn on
+   **Start with Windows**.
+
+Double-click the tray icon to black out the monitor right away. The right-click menu also has a pause.
+
+**Uninstall:** turn off **Start with Windows**, choose **Exit OLEDGuard** from the menu, then delete the folder and the
+desktop shortcut, if you made one.
+
+## Good to know
+
+- **Standby needs DDC/CI**, which most monitors support (check the monitor's own menu). Without it, the screen just stays
+  black. Only OLEDGuard can end this standby; if a monitor ever stays off, press its power button.
+- **Controllers** can undo the standby on the lock screen. Unplug yours if you leave the PC locked for long.
+- **Games in exclusive full-screen mode** have not been tested.
+- **Tested on one PC** (Windows 11, Alienware AW3426DW). Reports from other monitors are welcome.
+- No admin rights, no keyboard hooks, no network access. It only checks that a key was pressed and never stores which one.
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+Uses the C# compiler that ships with Windows; Visual Studio is not needed. Close OLEDGuard first if it runs from the same
+folder. Settings are kept in `settings.ini`, next to the program.
+
+| File in `src` | What it does |
+|---|---|
+| `TrayApp.cs` | The main logic: when to dim, go black and wake; tray menu; locked PC |
+| `InputReader.cs`, `PadReader.cs` | Keyboard, mouse and controller activity (Raw Input) |
+| `Overlay.cs` | The black window over a monitor |
+| `MonitorControl.cs` | Standby and brightness (DDC/CI, Windows HDR) |
+| `Monitors.cs`, `Native.cs` | Monitor list, Windows API calls |
+| `Settings.cs`, `SettingsForm.cs`, `Theme.cs`, `IconArt.cs` | Settings file, startup, log, settings window, look |
+
+## License
+
+[MIT](LICENSE)

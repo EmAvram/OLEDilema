@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using Microsoft.Win32;
+
+namespace OLEDGuard
+{
+    internal class Settings
+    {
+        public double IdleMinutes = 5;          // desktop / ordinary applications
+        public double FullscreenMinutes = 10;   // full-screen movie or game
+        public double UnusedMinutes = 5;       // working only on other monitors; 0 = disabled
+        public int FadeSeconds = 10;            // warning: dims gradually
+        public bool Standby = true;             // after this many minutes in black, the protected monitor enters standby
+        public double StandbyMinutes = 15;      // 0 = immediately
+        public bool GamepadIsActivity = true;
+        public bool MouseClickWakes = false;
+        public bool LogEnabled = false;
+        public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
+        public List<string> Monitors = new List<string>();   // EDID IDs, e.g. DELA2DE
+
+        // Settings and log live next to the program.
+        public static string DataDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        static string FilePath { get { return Path.Combine(DataDir, "settings.ini"); } }
+
+        /// <summary>Returns null if there are no saved settings yet.</summary>
+        public static Settings Load()
+        {
+            if (!File.Exists(FilePath)) return null;
+            Settings s = new Settings();
+            foreach (string line in ReadLines())
+            {
+                int eq = line.IndexOf('=');
+                if (eq < 1) continue;
+                string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                double d;
+                bool num = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)
+                           && d >= 0 && d <= 1440;
+                switch (k)
+                {
+                    case "IdleMinutes": if (num && d > 0) s.IdleMinutes = d; break;
+                    case "FullscreenMinutes": if (num && d > 0) s.FullscreenMinutes = d; break;
+                    case "UnusedMinutes": if (num) s.UnusedMinutes = d; break;
+                    case "FadeSeconds": if (num) s.FadeSeconds = (int)Math.Min(d, 60); break;
+                    case "Standby": s.Standby = v != "0"; break;
+                    case "StandbyMinutes": if (num) s.StandbyMinutes = d; break;
+                    case "GamepadIsActivity": s.GamepadIsActivity = v == "1"; break;
+                    case "MouseClickWakes": s.MouseClickWakes = v == "1"; break;
+                    case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
+                    case "LogEnabled": s.LogEnabled = v == "1"; break;
+                    case "Brightness":
+                        foreach (string one in v.Split(','))
+                        {
+                            string[] p = one.Split(':');
+                            uint original, dimmed;
+                            if (p.Length == 3 && uint.TryParse(p[1], out original) && uint.TryParse(p[2], out dimmed))
+                                s.dimmed[p[0]] = new[] { original, dimmed };
+                        }
+                        break;
+                    case "Monitors":
+                        s.Monitors.AddRange(v.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+                        break;
+                }
+            }
+            return s;
+        }
+
+        /// <summary>When the PC starts, an antivirus or a backup may hold the file for a few moments.</summary>
+        static string[] ReadLines()
+        {
+            for (int i = 0; ; i++)
+            {
+                try { return File.ReadAllLines(FilePath); }
+                catch (IOException) { if (i == 20) throw; }
+                System.Threading.Thread.Sleep(250);
+            }
+        }
+
+        string[] Lines()
+        {
+            CultureInfo ci = CultureInfo.InvariantCulture;
+            List<string> lines = new List<string> {
+                "IdleMinutes=" + IdleMinutes.ToString(ci),
+                "FullscreenMinutes=" + FullscreenMinutes.ToString(ci),
+                "UnusedMinutes=" + UnusedMinutes.ToString(ci),
+                "FadeSeconds=" + FadeSeconds.ToString(ci),
+                "Standby=" + (Standby ? "1" : "0"),
+                "StandbyMinutes=" + StandbyMinutes.ToString(ci),
+                "GamepadIsActivity=" + (GamepadIsActivity ? "1" : "0"),
+                "MouseClickWakes=" + (MouseClickWakes ? "1" : "0"),
+                "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
+                "LogEnabled=" + (LogEnabled ? "1" : "0"),
+                "Monitors=" + string.Join(",", Monitors.ToArray())
+            };
+            List<string> b = new List<string>();
+            foreach (KeyValuePair<string, uint[]> d in dimmed) b.Add(d.Key + ":" + d.Value[0] + ":" + d.Value[1]);
+            if (b.Count > 0) lines.Add("Brightness=" + string.Join(",", b.ToArray()));
+            return lines.ToArray();
+        }
+
+        public override string ToString() { lock (dimmed) return string.Join(" ", Lines()); }
+
+        public void Save()
+        {
+            lock (dimmed)
+            {
+                Directory.CreateDirectory(DataDir);
+                byte[] bytes = new UTF8Encoding(false).GetBytes(string.Join("\r\n", Lines()) + "\r\n");
+                // All or nothing, and all the way to disk: a power cut must not leave half a file.
+                string temp = FilePath + ".tmp";
+                using (FileStream f = new FileStream(temp, FileMode.Create))
+                {
+                    f.Write(bytes, 0, bytes.Length);
+                    f.Flush(true);
+                }
+                if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
+                else File.Move(temp, FilePath);
+            }
+        }
+
+        // Original and lowered brightness, per monitor; only in the file while lowered (see MonitorControl).
+        readonly Dictionary<string, uint[]> dimmed = new Dictionary<string, uint[]>();
+
+        public bool AnyDimmed { get { lock (dimmed) return dimmed.Count > 0; } }
+
+        public uint[] GetDimmed(string id)
+        {
+            uint[] v;
+            lock (dimmed) return dimmed.TryGetValue(id, out v) ? v : null;
+        }
+
+        public void SetDimmed(string id, uint[] v)
+        {
+            lock (dimmed)
+            {
+                if (v == null) dimmed.Remove(id);
+                else dimmed[id] = v;
+                Save();
+            }
+        }
+    }
+
+    internal static class DesktopShortcut
+    {
+        static string FilePath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Black out monitor.lnk"); }
+        }
+
+        public static bool Exists { get { return File.Exists(FilePath); } }
+
+        /// <summary>Creates the shortcut, or points it to the current executable if the program was moved.</summary>
+        public static void Create()
+        {
+            string exe = Assembly.GetExecutingAssembly().Location;
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            dynamic link = shell.CreateShortcut(FilePath);
+            link.TargetPath = exe;
+            link.Arguments = "--black";
+            link.WorkingDirectory = Path.GetDirectoryName(exe);
+            // By resource number, not ",0": Windows caches the icon by this text and could keep showing an old one.
+            link.IconLocation = exe + ",-32512";
+            link.Description = "Blacks out the protected monitors. Double-click the black screen to wake them.";
+            link.Save();
+            Native.IconChanged(FilePath);
+        }
+    }
+
+    internal static class Startup
+    {
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        // Windows remembers here what was disabled in Task Manager; an odd first byte = disabled.
+        const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        const string Name = "OLEDGuard";
+
+        static string Command { get { return "\"" + Assembly.GetExecutingAssembly().Location + "\""; } }
+
+        /// <summary>True only if Windows really starts this executable, not a copy in another folder.</summary>
+        public static bool Enabled
+        {
+            get
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey))
+                {
+                    byte[] b = k == null ? null : k.GetValue(Name) as byte[];
+                    if (b != null && b.Length > 0 && (b[0] & 1) == 1) return false;
+                }
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return k != null && string.Equals(k.GetValue(Name) as string, Command,
+                        StringComparison.OrdinalIgnoreCase);
+            }
+            set
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) k.SetValue(Name, Command);
+                    else k.DeleteValue(Name, false);
+                }
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey, true))
+                    if (value && k != null) k.DeleteValue(Name, false);
+            }
+        }
+    }
+
+    /// <summary>When and why the screen went black or woke up. Off by default, turned on from the menu.</summary>
+    internal static class Log
+    {
+        public static bool Enabled;
+
+        public static string FilePath { get { return Path.Combine(Settings.DataDir, "log.txt"); } }
+
+        public static void Write(string text)
+        {
+            if (!Enabled) return;
+            try
+            {
+                Directory.CreateDirectory(Settings.DataDir);
+                string f = FilePath;
+                FileInfo fi = new FileInfo(f);
+                if (fi.Exists && fi.Length > 200000) File.Delete(f);
+                File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + text + Environment.NewLine);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}
