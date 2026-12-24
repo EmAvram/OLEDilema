@@ -74,7 +74,7 @@ namespace OLEDilema
         SettingsForm settingsForm;
         readonly uint[] padPacket = new uint[4];
         readonly bool[] padPresent = new bool[4];
-        uint lastPadPoll, lastPadScan, lastTopmost;
+        uint lastPadPoll, lastPadScan, lastKeepOn, lastTopmost;
 
         public TrayApp(bool showWelcome, bool startBlack)
         {
@@ -84,7 +84,7 @@ namespace OLEDilema
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
-            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastTopmost = offWokenAt = Native.Now() - 60000;
+            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastKeepOn = lastTopmost = offWokenAt = Native.Now() - 60000;
 
             cfg = Settings.Load();
             bool sure = true, saved = true;
@@ -298,21 +298,21 @@ namespace OLEDilema
         }
 
         /// <summary>
-        /// If another program also listens to the controller, Windows keeps counting its reports. We no longer see them, so
-        /// they are noise from the start, not an unknown key that would wake the screens.
+        /// If another program listens to the controller, Windows keeps counting its reports. In standby they are noise from the
+        /// start, not an unknown key that would wake the screens.
         /// </summary>
-        void ListenToPads()
+        void SetPadMode()
         {
-            bool pads = !allOff && !locked;
-            if (input.Pads && !pads) noisy = true;
-            input.Pads = pads;
-            input.AskPads = allOff && !locked && cfg.GamepadIsActivity;
+            bool ask = !locked && (cfg.GamepadIsActivity || !allOff);
+            if ((allOff && !input.NewPresses) || (!ask && input.AskPads)) noisy = true;
+            input.NewPresses = allOff;
+            input.AskPads = ask;
         }
 
         void Tick()
         {
             uint now = Native.Now();
-            ListenToPads();
+            SetPadMode();
             PollGamepads(now);
             bool unexplained = UnexplainedInput(now);
             if (locked) TickLocked(now);
@@ -546,7 +546,7 @@ namespace OLEDilema
             if (state == State.Black) dimmer.Clear();
             if (allOff) offWokenAt = Native.Now();
             coverAll = allOff = offPending = false;
-            ListenToPads();
+            SetPadMode();
             unusedMode = false;
             state = State.Watching;
             MonitorControl.WakeUp();
@@ -713,6 +713,11 @@ namespace OLEDilema
             lastActivity = now;
             dimmer.Used(FocusArea());
             if (FocusOnOled()) lastOledUse = now;
+            // A stick may drift, so alone it does not light monitors turned off by Windows. In standby, Wake comes first.
+            if (locked || allOff || (!displayOn && !button)) return;
+            if (displayOn && Native.Diff(now, lastKeepOn) < 10000) return;
+            lastKeepOn = now;
+            Native.KeepMonitorsOn(!displayOn);
         }
 
         static bool Big(short v) { return Math.Abs((int)v) > 12000; }
@@ -810,7 +815,7 @@ namespace OLEDilema
             coverAll = true;
             GoBlack("all monitors to standby");
             allOff = offPending = state == State.Black;
-            ListenToPads();
+            SetPadMode();
         }
 
         /// <summary>

@@ -14,7 +14,7 @@ namespace OLEDilema
     }
 
     /// <summary>
-    /// Reads the keyboard, mouse and controllers through Raw Input (no hooks, so no conflicts with anti-cheat).
+    /// Reads the keyboard and mouse through Raw Input (no hooks, so no conflicts with anti-cheat), and asks the controllers.
     /// A mouse sends 1000+ events per second; instead of waking up for each one, we let them queue up and take them
     /// in batches: rarely while just watching, often while the screen is black, so it wakes at once. Which keys are
     /// pressed is not stored, only whether a Shift, Ctrl or Alt is held on its own.
@@ -23,7 +23,7 @@ namespace OLEDilema
     {
         public const int Slow = 500, Medium = 200, Fast = 80;      // Windows queues up to 10000 messages: enough even at 8000 Hz
         const int Header = 24;                       // RAWINPUTHEADER on 64-bit
-        const int RawMouse = 0, RawKeyboard = 1;     // anything else is a controller (HID)
+        const int RawMouse = 0, RawKeyboard = 1;
 
         [StructLayout(LayoutKind.Sequential)]
         struct MSG { public IntPtr hwnd; public uint message; public IntPtr w, l; public uint time; public int x, y; }
@@ -34,12 +34,11 @@ namespace OLEDilema
         [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
 
         readonly Action<InputBatch> onInput;
-        readonly byte[] hid = new byte[1024];
         readonly AutoResetEvent wakeUp = new AutoResetEvent(false);
         volatile bool stop;
         volatile int period = Slow;
         volatile uint lastRaw;
-        volatile bool wantPads = true, askPads;
+        volatile bool askPads = true, newPresses;
 
         /// <summary>The last event received, including the "noise" of an untouched controller.</summary>
         public uint LastRaw { get { return lastRaw; } }
@@ -60,17 +59,9 @@ namespace OLEDilema
             set { if (period != value) { period = value; wakeUp.Set(); } }
         }
 
-        /// <summary>
-        /// Off while the monitors must stay in standby: Windows counts every report of a controller we listen to as input,
-        /// and an untouched DualSense sends ~250 per second, which would light the monitors at once.
-        /// </summary>
-        public bool Pads
-        {
-            get { return wantPads; }
-            set { if (wantPads != value) { wantPads = value; wakeUp.Set(); } }
-        }
+        /// <summary>Only a button pressed just now counts, not one held down: a joystick may have switches that stay on.</summary>
+        public bool NewPresses { get { return newPresses; } set { newPresses = value; } }
 
-        /// <summary>Meanwhile, ask the controllers directly whether a button was pressed.</summary>
         public bool AskPads
         {
             get { return askPads; }
@@ -84,8 +75,7 @@ namespace OLEDilema
             CreateParams cp = new CreateParams();
             cp.Parent = new IntPtr(-3);              // HWND_MESSAGE
             CreateHandle(cp);
-            Listen(true, 2, 6);                      // mouse, keyboard
-            bool padsOn = false;
+            Listen(2, 6);                            // mouse, keyboard
             PadPoller poller = null;
 
             const int capacity = 64 * 1024;
@@ -93,13 +83,15 @@ namespace OLEDilema
             int alone = 0;                           // Shift, Ctrl or Alt held, with no other key or click since
             while (!stop)
             {
-                if (padsOn != wantPads) { padsOn = !padsOn; Listen(padsOn, 4, 5); }     // joystick, gamepad
                 wakeUp.WaitOne(period);
                 InputBatch b = new InputBatch();
                 if (askPads)
                 {
                     if (poller == null) poller = new PadPoller();
-                    b.PadButton = poller.Pressed();
+                    bool onlyNew = newPresses;
+                    b.PadButton = poller.Button(onlyNew);
+                    // Another program may listen to the controller, so its reports explain the input counted by Windows.
+                    if (poller.Fresh && !onlyNew) lastRaw = Native.Now();
                 }
                 else if (poller != null) { poller.Dispose(); poller = null; }
                 while (true)
@@ -109,7 +101,6 @@ namespace OLEDilema
                     if (count == 0 || count == uint.MaxValue) break;
                     lastRaw = Native.Now();
                     IntPtr p = buffer;
-                    int pads = 0;
                     for (uint i = 0; i < count; i++)
                     {
                         int type = Marshal.ReadInt32(p), length = Marshal.ReadInt32(p, 4);
@@ -134,12 +125,6 @@ namespace OLEDilema
                                 alone = modifier && (alone == 0 || alone == key) ? key : -1;     // -1: typing, or a key combination
                             }
                         }
-                        // A controller sends ~250 reports per second; one in 8 is enough to catch a press.
-                        else if (!b.PadButton && pads++ % 8 == 0 && length <= hid.Length)
-                        {
-                            Marshal.Copy(p, hid, 0, length);
-                            b.PadButton = PadReader.ButtonDown(Marshal.ReadIntPtr(p, 8), hid, Header);
-                        }
                         p = new IntPtr((p.ToInt64() + length + 7) & ~7L);
                     }
                 }
@@ -155,15 +140,15 @@ namespace OLEDilema
             Marshal.FreeHGlobal(buffer);
         }
 
-        void Listen(bool on, params ushort[] usages)
+        void Listen(params ushort[] usages)
         {
             Native.RAWINPUTDEVICE[] d = new Native.RAWINPUTDEVICE[usages.Length];
             for (int i = 0; i < d.Length; i++)
             {
                 d[i].UsagePage = 1;
                 d[i].Usage = usages[i];
-                d[i].Flags = on ? 0x100u : 1u;       // RIDEV_INPUTSINK: also when another window has the focus; or RIDEV_REMOVE
-                d[i].Target = on ? Handle : IntPtr.Zero;
+                d[i].Flags = 0x100;                  // RIDEV_INPUTSINK: also when another window has the focus
+                d[i].Target = Handle;
             }
             if (!Native.RegisterRawInputDevices(d, (uint)d.Length, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE))))
                 Log.Write("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error());

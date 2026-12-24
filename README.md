@@ -101,7 +101,7 @@ folder. Settings are kept in `settings.ini`, next to the program.
 | File in `src` | What it does |
 |---|---|
 | `TrayApp.cs` | The main logic: when to dim, go black and wake; tray menu; locked PC |
-| `InputReader.cs`, `PadReader.cs` | Keyboard, mouse and controller activity (Raw Input) |
+| `InputReader.cs`, `PadReader.cs` | Keyboard and mouse activity (Raw Input), controller buttons (HID) |
 | `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
 | `WearMap.cs` | The optional map of the most used areas |
 | `Shortcut.cs` | The key combination for all monitors, and its field in the settings |

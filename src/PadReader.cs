@@ -21,16 +21,9 @@ namespace OLEDilema
         static extern uint GetRawInputDeviceInfo(IntPtr h, uint cmd, byte[] data, ref uint size);
 
         static readonly Dictionary<IntPtr, byte[]> cache = new Dictionary<IntPtr, byte[]>();
+        static readonly ushort[] pressed = new ushort[128];
 
-        public static bool ButtonDown(IntPtr device, byte[] raw, int header)
-        {
-            int size = BitConverter.ToInt32(raw, header);
-            int count = BitConverter.ToInt32(raw, header + 4);
-            if (size <= 0 || count <= 0 || header + 8 + size > raw.Length) return false;
-            byte[] report = new byte[size];
-            Buffer.BlockCopy(raw, header + 8, report, 0, size);
-            return ButtonDown(device, report);
-        }
+        public static void Forget(IntPtr device) { cache.Remove(device); }
 
         public static bool ButtonDown(IntPtr device, byte[] report)
         {
@@ -49,22 +42,22 @@ namespace OLEDilema
                 cache[device] = pre;
             }
             if (pre.Length == 0) return false;
-            ushort[] pressed = new ushort[128];
             uint c = (uint)pressed.Length;
             return HidP_GetUsages(0, 9, 0, pressed, ref c, pre, report, (uint)size) == HIDP_STATUS_SUCCESS && c > 0;
         }
     }
 
     /// <summary>
-    /// Asks the controllers directly whether a button was pressed. Used only while the monitors must stay in standby, because
-    /// Windows does not count this as input, unlike Raw Input. Xbox controllers are read through XInput instead.
+    /// Asks the controllers directly whether a button is pressed. With Raw Input, Windows would count every report as input,
+    /// so an untouched DualSense would keep the monitors on and the PC awake.
     /// </summary>
     internal sealed class PadPoller : IDisposable
     {
-        const int EveryMs = 200, ScanMs = 5000;
+        const int CountMs = 5000, ScanMs = 60000;
 
         [StructLayout(LayoutKind.Sequential)]
         struct RAWINPUTDEVICELIST { public IntPtr Device; public uint Type; }
+        static readonly uint ListItem = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICELIST));
 
         [DllImport("user32.dll")]
         static extern uint GetRawInputDeviceList([Out] RAWINPUTDEVICELIST[] list, ref uint count, uint size);
@@ -104,7 +97,9 @@ namespace OLEDilema
             const int Size = 1024, ErrorIncomplete = 996, ErrorPending = 997;
             readonly IntPtr device, handle, done, overlapped, buffer;
             readonly Press press = new Press();
+            byte[] report = new byte[0];
             bool waiting;
+            public bool Fresh;                       // a report arrived since the previous question
             public bool Gone;                        // disconnected; if it comes back, the next scan finds it
 
             public Pad(IntPtr device, IntPtr handle)
@@ -120,9 +115,10 @@ namespace OLEDilema
             }
 
             // Windows keeps the last two reports for us. The one we were waiting for is older, so we may take up to three.
-            public bool Pressed()
+            public bool Button(bool newPress)
             {
-                bool pressed = false;
+                bool any = false;
+                Fresh = false;
                 for (int i = 0; i < 4; i++)
                 {
                     if (!waiting && !ReadFile(handle, buffer, Size, IntPtr.Zero, overlapped)
@@ -138,11 +134,13 @@ namespace OLEDilema
                     }
                     waiting = false;
                     if (length <= 0) continue;
-                    byte[] report = new byte[length];
+                    Fresh = true;
+                    if (report.Length != length) report = new byte[length];
                     Marshal.Copy(buffer, report, 0, length);
-                    pressed |= press.Next(PadReader.ButtonDown(device, report));
+                    bool down = PadReader.ButtonDown(device, report), pressed = press.Next(down);
+                    any |= newPress ? pressed : down;
                 }
-                return pressed;
+                return any;
             }
 
             /// <summary>Windows may still write into the buffer, so it is freed only after the read has really ended.</summary>
@@ -156,43 +154,54 @@ namespace OLEDilema
                 }
                 CloseHandle(handle);
                 CloseHandle(done);
+                PadReader.Forget(device);
                 Marshal.FreeHGlobal(overlapped);
                 Marshal.FreeHGlobal(buffer);
             }
         }
 
         readonly Dictionary<string, Pad> pads = new Dictionary<string, Pad>();
-        uint lastAsk = Native.Now() - EveryMs, lastScan = Native.Now() - ScanMs;
+        uint lastCount = Native.Now() - CountMs, lastScan = Native.Now() - ScanMs, devices;
 
         public int Count { get { return pads.Count; } }
 
+        /// <summary>An untouched controller also sends reports, unless it only reports changes.</summary>
+        public bool Fresh { get; private set; }
+
         /// <summary>Never waits: it takes the reports that already arrived.</summary>
-        public bool Pressed()
+        /// <param name="newPress">Only a button pressed just now; otherwise also one held down.</param>
+        public bool Button(bool newPress)
         {
             uint now = Native.Now();
-            if (now - lastAsk < EveryMs) return false;
-            lastAsk = now;
-            if (now - lastScan >= ScanMs) { lastScan = now; Scan(); }
+            if (now - lastCount >= CountMs)
+            {
+                lastCount = now;
+                uint count = 0;
+                GetRawInputDeviceList(null, ref count, ListItem);
+                if (count != devices || now - lastScan >= ScanMs) { devices = count; lastScan = now; Scan(); }
+            }
             bool any = false;
+            Fresh = false;
             List<string> gone = null;
             foreach (KeyValuePair<string, Pad> p in pads)
             {
-                any |= p.Value.Pressed();
+                any |= p.Value.Button(newPress);
+                Fresh |= p.Value.Fresh;
                 if (!p.Value.Gone) continue;
                 if (gone == null) gone = new List<string>();
                 gone.Add(p.Key);
             }
-            if (gone != null) foreach (string name in gone) { pads[name].Close(); pads.Remove(name); }
+            if (gone != null) foreach (string name in gone) { pads[name].Close(); pads.Remove(name); devices = 0; }
             return any;
         }
 
         void Scan()
         {
-            uint count = 0, size = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICELIST));
-            GetRawInputDeviceList(null, ref count, size);
+            uint count = 0;
+            GetRawInputDeviceList(null, ref count, ListItem);
             if (count == 0) return;
             RAWINPUTDEVICELIST[] list = new RAWINPUTDEVICELIST[count];
-            uint found = GetRawInputDeviceList(list, ref count, size);
+            uint found = GetRawInputDeviceList(list, ref count, ListItem);
             if (found == uint.MaxValue) return;
             for (int i = 0; i < found; i++)
             {
@@ -206,7 +215,7 @@ namespace OLEDilema
                 n = (uint)path.Capacity;
                 if (GetRawInputDeviceInfo(list[i].Device, 0x20000007, path, ref n) == uint.MaxValue) continue;
                 string name = path.ToString();
-                if (name.IndexOf("IG_", StringComparison.OrdinalIgnoreCase) >= 0 || pads.ContainsKey(name)) continue;
+                if (pads.ContainsKey(name)) continue;
                 IntPtr h = CreateFile(name, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
                 if (h == new IntPtr(-1)) continue;
                 HidD_SetNumInputBuffers(h, 2);

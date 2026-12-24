@@ -96,6 +96,19 @@ namespace OLEDilema
         }
 
         [DllImport("user32.dll")] static extern bool GetWindowBand(IntPtr h, out uint band);   // undocumented
+        [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+        [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+
+        /// <summary>
+        /// Windows does not count controllers as activity, so playing would not stop it from turning the monitors off.
+        /// If it already did, only real input lights them, so we send a mouse movement of zero pixels.
+        /// </summary>
+        public static void KeepMonitorsOn(bool lightThem)
+        {
+            SetThreadExecutionState(3);              // ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED: once, it only restarts the timers
+            if (lightThem) mouse_event(1, 0, 0, 0, UIntPtr.Zero);
+        }
+
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
         /// <summary>
