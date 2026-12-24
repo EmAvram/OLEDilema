@@ -18,10 +18,10 @@ namespace OLEDGuard
         /// </summary>
         public static Bitmap Draw(int size, Mode mode, bool light)
         {
+            if (mode == Mode.App) return DrawApp(size);
             Color ink = light ? Color.FromArgb(64, 64, 64) : Color.FromArgb(184, 184, 184);
             Color back = light ? Color.FromArgb(243, 243, 243) : Color.FromArgb(18, 18, 22);
-            if (mode == Mode.App) ink = Color.FromArgb(214, 206, 255);
-            Color frame = mode == Mode.App ? Color.FromArgb(145, 128, 255) : mode == Mode.Active ? ink : light ? Color.FromArgb(150, 150, 150) : Color.FromArgb(110, 110, 110);
+            Color frame = mode == Mode.Active ? ink : light ? Color.FromArgb(150, 150, 150) : Color.FromArgb(110, 110, 110);
             Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(bmp))
             using (SolidBrush bBack = new SolidBrush(back))
@@ -45,6 +45,36 @@ namespace OLEDGuard
                 }
             }
             return bmp;
+        }
+
+        /// <summary>The application icon: a purple bezel around a dark indigo screen, both with a soft gradient.</summary>
+        static Bitmap DrawApp(int size)
+        {
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            // The bezel is a whole number of pixels, so it stays sharp at small sizes.
+            float bezel = Math.Max(2, (int)Math.Round(size * 3.4 / 32)) * 32f / size;
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (GraphicsPath body = Round(0, 0, 32, 32, 7))
+            using (GraphicsPath screen = Round(bezel, bezel, 32 - 2 * bezel, 32 - 2 * bezel, 4))
+            using (GraphicsPath moon = Crescent(16.4f, 16.2f, 8.7f))
+            using (Brush bBody = Diagonal(Color.FromArgb(138, 115, 232), Color.FromArgb(76, 58, 180)))
+            using (Brush bScreen = Diagonal(Color.FromArgb(48, 39, 107), Color.FromArgb(24, 19, 58)))
+            using (Brush bMoon = new SolidBrush(Color.FromArgb(217, 209, 250)))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.ScaleTransform(size / 32f, size / 32f);
+                g.FillPath(bBody, body);
+                g.FillPath(bScreen, screen);
+                g.FillPath(bMoon, moon);
+            }
+            return bmp;
+        }
+
+        /// <summary>From the top left to the bottom right; drawn slightly past the edges so that no edge pixel wraps around.</summary>
+        static Brush Diagonal(Color from, Color to)
+        {
+            return new LinearGradientBrush(new PointF(-1, -1), new PointF(33, 33), from, to);
         }
 
         public static GraphicsPath Round(float x, float y, float w, float h, float r)

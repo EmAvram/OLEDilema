@@ -76,12 +76,12 @@ namespace OLEDGuard
             lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastTopmost = Native.Now() - 60000;
 
             cfg = Settings.Load();
-            bool sure = true;
+            bool sure = true, saved = true;
             if (cfg == null || cfg.Monitors.Count == 0)      // missing or broken file: without monitors nothing would be protected
             {
                 if (cfg == null) cfg = new Settings();
                 sure = PickDefaultMonitors();
-                cfg.Save();
+                saved = cfg.TrySave();
             }
             Log.Enabled = cfg.LogEnabled;
 
@@ -141,9 +141,12 @@ namespace OLEDGuard
             timer.Start();
             Log.Write("Started. Protected monitors: " + string.Join(",", cfg.Monitors.ToArray()));
 
+            if (!saved)
+                tray.ShowBalloonTip(8000, "OLEDGuard cannot save its settings",
+                    "Exit it, move OLEDGuard.exe to a folder of its own where you can save files, then start it again.", ToolTipIcon.Warning);
             if (startBlack) ToggleBlack(false);
             else if (!sure) OpenSettings();
-            else if (showWelcome)
+            else if (showWelcome && saved)
                 tray.ShowBalloonTip(8000, "OLEDGuard is active",
                     "Double-click the icon to black out the monitor, double-click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
         }
@@ -378,6 +381,8 @@ namespace OLEDGuard
                 return;
             }
             if (timer.Interval != BlackTick) timer.Interval = BlackTick;
+            // The Windows counter wraps: after 25 days in black this moment would look like the future and no key would wake it.
+            if (Native.Diff(now, stateStart) > 1 << 30) stateStart = now - (1 << 29);
             // We do not know what it was, so better to wake than to leave you with a black screen.
             if (unexplained)
             {
@@ -453,7 +458,7 @@ namespace OLEDGuard
             if (state == State.Watching && !ShowOverlays()) return;
             foreach (Overlay o in overlays) o.MakeSolid();
             state = State.Black;
-            stateStart = Native.Now();
+            stateStart = lastTopmost = Native.Now();
             standbySent = false;
             allProtected = Targets().Count >= Screen.AllScreens.Length;
             SetPace(200, InputReader.Fast);      // more often in the first second, for open Windows panels
@@ -536,11 +541,7 @@ namespace OLEDGuard
         {
             uint now = Native.Now();
             if (b.MouseButton || b.MouseMove > 0) OnMouse(now, b.MouseButton, b.MouseMove);
-            if (b.PadButton && cfg.GamepadIsActivity)
-            {
-                Touch();
-                WakeByUser("controller");
-            }
+            if (b.PadButton && cfg.GamepadIsActivity) OnPad(now, true);
             if (b.Key)
             {
                 if (KeyIsForOled()) WakeByUser("keyboard");
@@ -614,9 +615,20 @@ namespace OLEDGuard
                 bool button = s.Buttons != 0 || s.LeftTrigger > 60 || s.RightTrigger > 60;
                 bool stick = Big(s.LX) || Big(s.LY) || Big(s.RX) || Big(s.RY);
                 if (!button && !stick) continue;
-                if (button) WakeByUser("controller");
-                if (state != State.Black) Touch();
+                OnPad(now, button);
             }
+        }
+
+        /// <summary>Same rule as for keys: it belongs to the monitor you play on. A stick alone wakes nothing, it may drift.</summary>
+        void OnPad(uint now, bool button)
+        {
+            if (button)
+            {
+                if (KeyIsForOled()) WakeByUser("controller");
+                else UncoverOthers("controller", GraceMs);
+            }
+            lastActivity = now;
+            if (FocusOnOled()) lastOledUse = now;
         }
 
         static bool Big(short v) { return Math.Abs((int)v) > 12000; }
@@ -783,7 +795,7 @@ namespace OLEDGuard
         void ToggleLog()
         {
             cfg.LogEnabled = !cfg.LogEnabled;
-            cfg.Save();
+            cfg.TrySave();
             if (!cfg.LogEnabled) Log.Write("Log off");
             Log.Enabled = cfg.LogEnabled;
             Log.Write("Log on. Settings: " + cfg);

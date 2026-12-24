@@ -11,8 +11,8 @@ good. OLEDGuard blacks out the monitors you choose anyway, and leaves the others
 
 1. **Dims, then goes black** after 5 minutes without input (10 for a full-screen movie or game). On an OLED, black means
    the pixels are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
-2. **Also when you only work on another monitor**: 5 minutes without a click, scroll or key on the protected one. Only
-   moving the mouse does not count as using it, even if it is your only monitor.
+2. **Also when you only work on another monitor**: 5 minutes without a click, scroll, key or controller button on the
+   protected one. Only moving the mouse does not count as using it, even if it is your only monitor.
 3. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
    chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
    to "Always on top", standby comes after 10 seconds.
@@ -30,10 +30,10 @@ All of these times can be changed in the settings, except the 10 seconds before 
 | Clear mouse movement over it, not a small bump | Optional, off by default |
 | A key, when the active window is on it | Always |
 | Shift, Ctrl or Alt alone, right after moving the mouse onto it | Always |
-| Controller button | On by default |
-| Typing or moving the mouse on another monitor | Never |
+| Controller button, when the game is on it | On by default |
+| Typing, playing or moving the mouse on another monitor | Never |
 
-If every monitor is protected, any key wakes them all.
+If every monitor is protected, any key or controller button wakes them all.
 
 ## Install
 
@@ -56,6 +56,8 @@ desktop shortcut, if you made one.
 
 - **Standby needs DDC/CI**, which most monitors support (check the monitor's own menu). Without it, the screen just stays
   black. Only OLEDGuard can end this standby; if a monitor ever stays off, press its power button.
+- **Two monitors of the same model** are protected together and only go black: standby and brightness commands cannot tell
+  them apart.
 - **Controllers** can undo the standby on the lock screen. Unplug yours if you leave the PC locked for long.
 - **Games in exclusive full-screen mode** have not been tested.
 - **Tested on one PC** (Windows 11, Alienware AW3426DW). Reports from other monitors are welcome.

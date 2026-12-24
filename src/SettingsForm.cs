@@ -10,7 +10,7 @@ namespace OLEDGuard
     {
         const int Edge = 20, CardWidth = 540;
 
-        const string Hint = "Changes apply immediately";
+        const string Hint = "Changes apply immediately", NotSaved = "Could not save in this folder";
 
         public event Action Changed;
         bool loading = true;         // while the fields are filled in by code, nothing is saved
@@ -72,7 +72,7 @@ namespace OLEDGuard
             move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
             Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
             pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
-            Row("On controller buttons", "They also count as activity while you play", pad, null);
+            Row("On controller buttons", "When you play on it; also counts as activity", pad, null);
 
             Section("General");
             startup = new Toggle("Start with Windows", Startup.Enabled);
@@ -168,16 +168,23 @@ namespace OLEDGuard
         void OnMonitorToggled(object sender, EventArgs e)
         {
             if (loading) return;
+            Toggle changed = (Toggle)sender;
+            SetTwins(changed, changed.Checked);
             bool none = !monitorToggles.Exists(delegate(Toggle t) { return t.Checked; });
-            if (none)
-            {
-                loading = true;
-                ((Toggle)sender).Checked = true;
-                loading = false;
-            }
+            if (none) SetTwins(changed, true);
             hint.Text = none ? "Choose at least one monitor" : Hint;
             hint.ForeColor = none ? Theme.Error : Theme.Muted;
             if (!none) Apply();
+        }
+
+        /// <summary>Two monitors of the same model have the same ID, so they are always protected together.</summary>
+        void SetTwins(Toggle changed, bool on)
+        {
+            string id = found[monitorToggles.IndexOf(changed)].Id;
+            loading = true;
+            for (int i = 0; i < found.Count; i++)
+                if (found[i].Id == id) monitorToggles[i].Checked = on;
+            loading = false;
         }
 
         void Section(string title)
@@ -300,8 +307,13 @@ namespace OLEDGuard
             cfg.MouseClickWakes = click.Checked;
             cfg.MouseMoveWakes = move.Checked;
             cfg.DimWhenLocked = dim.Checked;
-            cfg.Save();
+            bool saved = cfg.TrySave();
             loading = false;
+            if (!saved || hint.Text == NotSaved)
+            {
+                hint.Text = saved ? Hint : NotSaved;
+                hint.ForeColor = saved ? Theme.Muted : Theme.Error;
+            }
             if (Changed != null) Changed();
         }
     }

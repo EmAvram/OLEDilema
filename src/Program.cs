@@ -8,7 +8,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OLEDGuard")]
 [assembly: AssemblyProduct("OLEDGuard")]
 [assembly: AssemblyDescription("Burn-in protection for OLED monitors")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
 
 namespace OLEDGuard
 {

@@ -124,6 +124,20 @@ namespace OLEDGuard
             }
         }
 
+        /// <summary>False if the folder is read-only or the file stays locked; the settings still apply until exit.</summary>
+        public bool TrySave()
+        {
+            for (int i = 0; ; i++)
+            {
+                string error;
+                try { Save(); return true; }
+                catch (IOException e) { error = e.Message; }
+                catch (UnauthorizedAccessException e) { error = e.Message; }
+                if (i == 3) { Log.Write("Settings not saved: " + error); return false; }
+                System.Threading.Thread.Sleep(50);       // an antivirus may hold the file for a moment
+            }
+        }
+
         // Original and lowered brightness, per monitor; only in the file while lowered (see MonitorControl).
         readonly Dictionary<string, uint[]> dimmed = new Dictionary<string, uint[]>();
 
@@ -139,9 +153,17 @@ namespace OLEDGuard
         {
             lock (dimmed)
             {
+                uint[] before = GetDimmed(id);
                 if (v == null) dimmed.Remove(id);
                 else dimmed[id] = v;
-                Save();
+                try { Save(); }
+                catch
+                {
+                    // Not on disk: a new record must not look saved, and a removed one is tried again.
+                    if (before == null) dimmed.Remove(id);
+                    else if (v == null) dimmed[id] = before;
+                    throw;
+                }
             }
         }
     }

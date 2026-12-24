@@ -191,7 +191,7 @@ namespace OLEDGuard
             lock (gate)
             {
                 // Right after the standby command the monitor may still answer "on" and only then fall asleep.
-                if (!all || wantStandby || (standbySent && Environment.TickCount - standbySentAt < 2500)) return false;
+                if (!all || wantStandby || (standbySent && unchecked((uint)(Environment.TickCount - standbySentAt)) < 2500)) return false;
                 if (standbySent) Log.Write("Woken from standby");
                 mayBeAsleep = standbySent = false;
                 return true;
