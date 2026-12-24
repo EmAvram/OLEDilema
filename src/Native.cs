@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     internal static class Native
     {

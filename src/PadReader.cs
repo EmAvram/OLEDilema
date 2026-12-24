@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>
     /// Tells whether a controller's HID report has any button pressed. Some controllers (DualSense) send hundreds of

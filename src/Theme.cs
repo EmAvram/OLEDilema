@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>Dark colors and controls, after the dark theme of Visual Studio 2022.</summary>
     internal static class Theme

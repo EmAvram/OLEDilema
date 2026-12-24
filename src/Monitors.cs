@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     internal class MonitorInfo
     {

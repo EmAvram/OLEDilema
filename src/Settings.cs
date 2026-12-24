@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Text;
 using Microsoft.Win32;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     internal class Settings
     {
@@ -22,6 +22,7 @@ namespace OLEDGuard
         public bool MouseMoveWakes = false;     // clear movement over the black screen
         public bool LogEnabled = false;
         public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
+        public bool WearMap = false;            // adds up the light shown by each area of the protected monitors
         public List<string> Monitors = new List<string>();   // EDID IDs, e.g. DELA2DE
 
         // Settings and log live next to the program.
@@ -54,6 +55,7 @@ namespace OLEDGuard
                     case "MouseClickWakes": s.MouseClickWakes = v == "1"; break;
                     case "MouseMoveWakes": s.MouseMoveWakes = v == "1"; break;
                     case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
+                    case "WearMap": s.WearMap = v == "1"; break;
                     case "LogEnabled": s.LogEnabled = v == "1"; break;
                     case "Brightness":
                         foreach (string one in v.Split(','))
@@ -98,6 +100,7 @@ namespace OLEDGuard
                 "MouseClickWakes=" + (MouseClickWakes ? "1" : "0"),
                 "MouseMoveWakes=" + (MouseMoveWakes ? "1" : "0"),
                 "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
+                "WearMap=" + (WearMap ? "1" : "0"),
                 "LogEnabled=" + (LogEnabled ? "1" : "0"),
                 "Monitors=" + string.Join(",", Monitors.ToArray())
             };
@@ -113,18 +116,22 @@ namespace OLEDGuard
         {
             lock (dimmed)
             {
-                Directory.CreateDirectory(DataDir);
-                byte[] bytes = new UTF8Encoding(false).GetBytes(string.Join("\r\n", Lines()) + "\r\n");
-                // All or nothing, and all the way to disk: a power cut must not leave half a file.
-                string temp = FilePath + ".tmp";
-                using (FileStream f = new FileStream(temp, FileMode.Create))
-                {
-                    f.Write(bytes, 0, bytes.Length);
-                    f.Flush(true);
-                }
-                if (File.Exists(FilePath)) File.Replace(temp, FilePath, null);
-                else File.Move(temp, FilePath);
+                WriteFile(FilePath, new UTF8Encoding(false).GetBytes(string.Join("\r\n", Lines()) + "\r\n"));
             }
+        }
+
+        /// <summary>All or nothing, and all the way to disk: a power cut must not leave half a file.</summary>
+        public static void WriteFile(string path, byte[] bytes)
+        {
+            Directory.CreateDirectory(DataDir);
+            string temp = path + ".tmp";
+            using (FileStream f = new FileStream(temp, FileMode.Create))
+            {
+                f.Write(bytes, 0, bytes.Length);
+                f.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
         }
 
         /// <summary>False if the folder is read-only or the file stays locked; the settings still apply until exit.</summary>
@@ -202,7 +209,7 @@ namespace OLEDGuard
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         // Windows remembers here what was disabled in Task Manager; an odd first byte = disabled.
         const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-        const string Name = "OLEDGuard";
+        const string Name = "OLEDilema";
 
         static string Command { get { return "\"" + Assembly.GetExecutingAssembly().Location + "\""; } }
 

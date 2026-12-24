@@ -1,4 +1,4 @@
-# Builds OLEDGuard.exe with the C# compiler that ships with Windows (.NET Framework 4.8). Visual Studio is not needed.
+# Builds OLEDilema.exe with the C# compiler that ships with Windows (.NET Framework 4.8). Visual Studio is not needed.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -13,6 +13,6 @@ if (-not (Test-Path src\app.ico)) {
     Start-Process .\make-icon.exe -ArgumentList '--make-icon', 'src\app.ico' -Wait
     Remove-Item make-icon.exe
 }
-& $csc @common '/win32icon:src\app.ico' '/out:OLEDGuard.exe' $src
+& $csc @common '/win32icon:src\app.ico' '/out:OLEDilema.exe' $src
 if ($LASTEXITCODE) { throw 'Build failed' }
-Get-Item OLEDGuard.exe | Select-Object Name, Length
+Get-Item OLEDilema.exe | Select-Object Name, Length

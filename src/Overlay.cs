@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>
     /// A black window over one monitor. It never takes the focus, so the game or movie below is not minimized.
@@ -24,7 +24,7 @@ namespace OLEDGuard
             AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             BackColor = Color.Black;
-            Text = "OLEDGuard";
+            Text = "OLEDilema";
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }

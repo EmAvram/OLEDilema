@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     internal class SettingsForm : Form
     {
@@ -12,14 +12,14 @@ namespace OLEDGuard
 
         const string Hint = "Changes apply immediately", NotSaved = "Could not save in this folder";
 
-        public event Action Changed;
+        public event Action Changed, ShowWearMap;
         bool loading = true;         // while the fields are filled in by code, nothing is saved
         readonly Settings cfg;
         readonly List<MonitorInfo> found = MonitorInfo.All();
         readonly List<Toggle> monitorToggles = new List<Toggle>();
         readonly NumberBox idle, full, half, unused, fade, standby;
         readonly Button desktop;
-        readonly Toggle halfOn, unusedOn, standbyOn, pad, click, move, startup, dim;
+        readonly Toggle halfOn, unusedOn, standbyOn, pad, click, move, startup, dim, wear;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
@@ -34,7 +34,7 @@ namespace OLEDGuard
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "OLEDGuard - Settings";
+            Text = "OLEDilema - Settings";
             Font = new Font("Segoe UI", 9.75f);
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
@@ -86,6 +86,11 @@ namespace OLEDGuard
             Row("Desktop shortcut", "Double-click it to black out the protected monitors", null, desktop);
             dim = new Toggle("Lower brightness while the PC is locked", cfg.DimWhenLocked);
             Row("Lower brightness while the PC is locked", "Only if standby does not hold; restored on unlock", dim, null);
+            wear = new Toggle("Keep a wear map", cfg.WearMap);
+            Button map = MakeButton("Show", 0, 90, false);
+            map.Height = 28;
+            map.Click += delegate { if (ShowWearMap != null) ShowWearMap(); };
+            Row("Keep a wear map", "Which areas showed the most light; stays on this PC", wear, map);
 
             halfOn.CheckedChanged += delegate { half.Enabled = halfOn.Checked; };
             half.Enabled = halfOn.Checked;
@@ -104,7 +109,7 @@ namespace OLEDGuard
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, click, move, pad, dim }) t.CheckedChanged += delegate { Apply(); };
+            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, click, move, pad, dim, wear }) t.CheckedChanged += delegate { Apply(); };
             foreach (NumberBox n in new[] { idle, full, half, unused, fade, standby }) n.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
             RefreshSystem();
@@ -212,7 +217,7 @@ namespace OLEDGuard
 
         void Row(string title, string detail, Toggle toggle, Control number)
         {
-            const int h = 46;
+            const int h = 44;
             if (rowY > 0)
             {
                 Panel line = new Panel();
@@ -220,9 +225,9 @@ namespace OLEDGuard
                 line.SetBounds(14, rowY, CardWidth - 28, 1);
                 card.Controls.Add(line);
             }
-            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 4);
+            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 3);
             card.Controls.Add(t);
-            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 24));
+            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 23));
             int right = CardWidth - 14;
             if (toggle != null)
             {
@@ -289,6 +294,7 @@ namespace OLEDGuard
             move.Checked = d.MouseMoveWakes;
             pad.Checked = d.GamepadIsActivity;
             dim.Checked = d.DimWhenLocked;
+            wear.Checked = d.WearMap;
             loading = false;
             Apply();
         }
@@ -315,6 +321,7 @@ namespace OLEDGuard
             cfg.MouseClickWakes = click.Checked;
             cfg.MouseMoveWakes = move.Checked;
             cfg.DimWhenLocked = dim.Checked;
+            cfg.WearMap = wear.Checked;
             bool saved = cfg.TrySave();
             loading = false;
             if (!saved || hint.Text == NotSaved)

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>
     /// Dims each protected monitor you are not using while you work on another one: a gentle step before going black.

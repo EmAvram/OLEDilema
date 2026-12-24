@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>
     /// Commands sent to the protected monitors: standby after a while in black, and lower brightness while the PC is locked.

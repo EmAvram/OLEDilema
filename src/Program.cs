@@ -5,16 +5,16 @@ using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("OLEDGuard")]
-[assembly: AssemblyProduct("OLEDGuard")]
+[assembly: AssemblyTitle("OLEDilema")]
+[assembly: AssemblyProduct("OLEDilema")]
 [assembly: AssemblyDescription("Burn-in protection for OLED monitors")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     internal static class Program
     {
-        const string MutexName = "OLEDGuard.SingleInstance";
+        const string MutexName = "OLEDilema.SingleInstance";
 
         /// <summary>Sends a command to the instance already running.</summary>
         static bool Send(int message)
@@ -79,7 +79,7 @@ namespace OLEDGuard
         {
             if (!StopRunning())
             {
-                MessageBox.Show("Could not close the version that is already running.", "OLEDGuard");
+                MessageBox.Show("Could not close the version that is already running.", "OLEDilema");
                 return 1;
             }
             Startup.Enabled = true;

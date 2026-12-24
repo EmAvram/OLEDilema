@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>The icon (a screen with a crescent moon), drawn in code on a 32x32 grid, at any size.</summary>
     internal static class IconArt

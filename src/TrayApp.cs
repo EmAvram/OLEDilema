@@ -6,19 +6,19 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>The hidden window that receives raw input; it also holds the application logic.</summary>
     internal class TrayApp : Form
     {
         enum State { Watching, Fading, Black }
 
-        public static readonly int MsgShowSettings = Native.RegisterWindowMessage("OLEDGuard.ShowSettings");
-        public static readonly int MsgBlack = Native.RegisterWindowMessage("OLEDGuard.Black");
-        public static readonly int MsgAllOff = Native.RegisterWindowMessage("OLEDGuard.AllOff");
-        public static readonly int MsgQuit = Native.RegisterWindowMessage("OLEDGuard.Quit");
+        public static readonly int MsgShowSettings = Native.RegisterWindowMessage("OLEDilema.ShowSettings");
+        public static readonly int MsgBlack = Native.RegisterWindowMessage("OLEDilema.Black");
+        public static readonly int MsgAllOff = Native.RegisterWindowMessage("OLEDilema.AllOff");
+        public static readonly int MsgQuit = Native.RegisterWindowMessage("OLEDilema.Quit");
 
-        public const string HostTitle = "OLEDGuardHost";
+        public const string HostTitle = "OLEDilemaHost";
         // While watching, a few seconds more or less do not matter, so we check rarely.
         const int WatchTick = 2000, FadeTick = 40, BlackTick = 1000;
         const int ClickGraceMs = 400;  // clicks only reach us on the black screen, so a shorter wait is enough
@@ -30,11 +30,12 @@ namespace OLEDGuard
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Timer timer = new Timer();
         readonly UnusedDimmer dimmer = new UnusedDimmer();
+        WearMap wear;             // null while the option is off
         Icon iconOn, iconPaused;
         bool iconsLight;
         readonly List<Overlay> overlays = new List<Overlay>();
         readonly Dictionary<IntPtr, Point> movedToasts = new Dictionary<IntPtr, Point>();   // bottom right corner before the move
-        readonly ToolStripMenuItem miStatus, miBlack, miPause, miResume, miLog, miOpenLog;
+        readonly ToolStripMenuItem miStatus, miBlack, miPause, miResume, miWear, miLog, miOpenLog;
 
         State state = State.Watching;
         int forgottenPauseMs = 4 * 3600 * 1000;     // longer than almost any movie
@@ -110,18 +111,22 @@ namespace OLEDGuard
             menu.Items.Add(miResume);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Settings…", null, delegate { OpenSettings(); });
+            miWear = new ToolStripMenuItem("Wear map");
+            miWear.DropDownItems.Add("Show", null, delegate { ShowWearMap(); });
+            miWear.DropDownItems.Add("Start over", null, delegate { ResetWearMap(); });
+            menu.Items.Add(miWear);
             miLog = new ToolStripMenuItem("Log", null, delegate { ToggleLog(); });
             miOpenLog = new ToolStripMenuItem("Open log", null, delegate { OpenLog(); });
             menu.Items.Add(miLog);
             menu.Items.Add(miOpenLog);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit OLEDGuard", null, delegate { Quit(); });
+            menu.Items.Add("Exit OLEDilema", null, delegate { Quit(); });
             StyleMenus(menu);
             menu.Opening += delegate { RefreshMenu(); };
 
             tray.ContextMenuStrip = menu;
             MakeIcons(Theme.TaskbarIsLight());
-            tray.Text = "OLEDGuard";
+            tray.Text = "OLEDilema";
             tray.DoubleClick += delegate { ToggleBlack(false); };
             tray.Visible = true;
 
@@ -137,6 +142,7 @@ namespace OLEDGuard
 
             if (Native.SessionLocked()) StartLocked();
             MonitorControl.Init(cfg);
+            SwitchWearMap();
 
             timer.Tick += delegate { Tick(); };
             timer.Interval = WatchTick;
@@ -144,12 +150,12 @@ namespace OLEDGuard
             Log.Write("Started. Protected monitors: " + string.Join(",", cfg.Monitors.ToArray()));
 
             if (!saved)
-                tray.ShowBalloonTip(8000, "OLEDGuard cannot save its settings",
-                    "Exit it, move OLEDGuard.exe to a folder of its own where you can save files, then start it again.", ToolTipIcon.Warning);
+                tray.ShowBalloonTip(8000, "OLEDilema cannot save its settings",
+                    "Exit it, move OLEDilema.exe to a folder of its own where you can save files, then start it again.", ToolTipIcon.Warning);
             if (startBlack) ToggleBlack(false);
             else if (!sure) OpenSettings();
             else if (showWelcome && saved)
-                tray.ShowBalloonTip(8000, "OLEDGuard is active",
+                tray.ShowBalloonTip(8000, "OLEDilema is active",
                     "Double-click the icon to black out the monitor, double-click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
         }
 
@@ -191,6 +197,7 @@ namespace OLEDGuard
                 targets = FindTargets();
                 oledBounds = targets.ConvertAll(delegate(MonitorInfo m) { return m.Bounds; });
                 dimmer.SetMonitors(oledBounds);
+                if (wear != null) wear.SetMonitors(targets);
             }
             return targets;
         }
@@ -299,9 +306,11 @@ namespace OLEDGuard
                 if (pausedUntil == DateTime.MaxValue && IdleMs() >= forgottenPauseMs) Resume("forgotten pause");
                 bool paused = Paused;
                 UpdateIcon();
-                string tip = "OLEDGuard - " + (paused ? PauseText() : "active");
+                string tip = "OLEDilema - " + (paused ? PauseText() : "active");
                 if (tray.Text != tip) tray.Text = tip;
                 if (trimPending) { trimPending = false; Native.TrimMemory(); }
+                // Also while paused: the monitor is lit, so it ages.
+                if (wear != null && !locked && displayOn) { Targets(); wear.Tick(now); }
                 if (paused || locked) { dimmer.Clear(); return; }
                 Targets();
                 if (cfg.DimMinutes > 0) dimmer.Tick(now, cfg.DimMinutes, ActiveWindowArea());
@@ -478,7 +487,7 @@ namespace OLEDGuard
             standbySent = false;
             allProtected = Targets().Count >= Screen.AllScreens.Length;
             SetPace(200, InputReader.Fast);      // more often in the first second, for open Windows panels
-            tray.Text = "OLEDGuard - " + BlackText();
+            tray.Text = "OLEDilema - " + BlackText();
             Log.Write("Black (" + reason + ")");
         }
 
@@ -619,7 +628,7 @@ namespace OLEDGuard
             RestoreToasts();           // the ones moved off-screen come back and land on a lit monitor
             lastTopmost = Native.Now() - 1000;
             foreach (Overlay o in others) { overlays.Remove(o); o.Dispose(); }
-            tray.Text = "OLEDGuard - " + BlackText();
+            tray.Text = "OLEDilema - " + BlackText();
             Log.Write("Unprotected monitors woken (" + reason + ")");
         }
 
@@ -800,6 +809,7 @@ namespace OLEDGuard
             int n = Targets().Count;
             miBlack.Text = state == State.Black ? (overlays.Count <= 1 ? "Wake monitor" : "Wake monitors")
                 : n > 1 ? "Black out " + n + " monitors now" : "Black out monitor now";
+            miWear.Visible = wear != null;
             miLog.Checked = miOpenLog.Visible = cfg.LogEnabled;
             // The check mark column only takes up space when something is checked.
             ((ContextMenuStrip)miLog.Owner).ShowCheckMargin = cfg.LogEnabled;
@@ -814,11 +824,46 @@ namespace OLEDGuard
             {
                 settingsForm = new SettingsForm(cfg);
                 settingsForm.FormClosed += delegate { Log.Write("Settings: " + cfg); settingsForm.Dispose(); settingsForm = null; trimPending = true; };
-                settingsForm.Changed += delegate { targets = null; Touch(); };
+                settingsForm.Changed += delegate { targets = null; SwitchWearMap(); Touch(); };
+                settingsForm.ShowWearMap += ShowWearMap;
                 settingsForm.Show();
             }
             settingsForm.Activate();
             Native.SetForegroundWindow(settingsForm.Handle);
+        }
+
+        void SwitchWearMap()
+        {
+            if (cfg.WearMap == (wear != null)) return;
+            if (wear == null) wear = new WearMap();
+            else { wear.Save(); wear = null; }
+            targets = null;
+            Log.Write("Wear map " + (cfg.WearMap ? "on" : "off"));
+        }
+
+        /// <summary>Also works with the option off, for what was collected before.</summary>
+        void ShowWearMap()
+        {
+            WearMap map = wear;
+            if (map == null) (map = new WearMap()).SetMonitors(Targets());
+            else Targets();
+            try { System.Diagnostics.Process.Start(map.WritePage()); }
+            catch (Exception e)       // no browser, full disk…
+            {
+                Log.Write("Wear map: " + e.Message);
+                tray.ShowBalloonTip(5000, "Could not show the wear map", e.Message, ToolTipIcon.Warning);
+            }
+            trimPending = true;
+        }
+
+        void ResetWearMap()
+        {
+            if (wear == null) return;
+            Targets();
+            bool ok = wear.StartOver();
+            tray.ShowBalloonTip(5000, ok ? "The wear map starts over" : "The wear map was not cleared",
+                ok ? "The previous one was kept next to the program, as a file ending in .old.dat." : "Its file is in use or the folder is read-only.",
+                ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }
 
         void ToggleLog()
@@ -843,6 +888,8 @@ namespace OLEDGuard
             Wake("exit");
             dimmer.Clear();
             timer.Stop();
+            MonitorControl.Restore();        // starts at once, in the background
+            if (wear != null) wear.Save();
             MonitorControl.RestoreNow(4000);
             input.Stop();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;

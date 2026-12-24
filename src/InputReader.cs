@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace OLEDGuard
+namespace OLEDilema
 {
     /// <summary>What happened since the previous read.</summary>
     internal struct InputBatch
