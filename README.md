@@ -28,8 +28,7 @@ All of these times can be changed in the settings, except the 10 seconds before 
 
 | Action | Wakes it |
 |---|---|
-| Double-click on the black screen | Always |
-| Single click on it | Optional, off by default |
+| Click on the black screen | Always |
 | Clear mouse movement over it, not a small bump | Optional, off by default |
 | A key, when the active window is on it | Always |
 | Shift, Ctrl or Alt alone, right after moving the mouse onto it | Always |
@@ -37,6 +36,16 @@ All of these times can be changed in the settings, except the 10 seconds before 
 | Typing, playing or moving the mouse on another monitor | Never |
 
 If every monitor is protected, any key or controller button wakes them all.
+
+## All monitors to standby
+
+Press **Ctrl+Alt+Shift+End**, or choose **All monitors > Standby** from the tray menu. The screens go black at once and enter
+standby after you release the keys. The PC keeps running: music and downloads go on.
+
+- **Any key, click or controller button wakes them all.** So does the same combination.
+- A small bump of the mouse lights the monitors, but they stay black and go back to standby after about 10 seconds.
+- The combination can be changed or turned off in the settings. It also works in games and while protection is paused, but not
+  on the lock screen.
 
 ## Wear map (optional)
 
@@ -95,6 +104,7 @@ folder. Settings are kept in `settings.ini`, next to the program.
 | `InputReader.cs`, `PadReader.cs` | Keyboard, mouse and controller activity (Raw Input) |
 | `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
 | `WearMap.cs` | The optional map of the most used areas |
+| `Shortcut.cs` | The key combination for all monitors, and its field in the settings |
 | `MonitorControl.cs` | Standby and brightness (DDC/CI, Windows HDR) |
 | `Monitors.cs`, `Native.cs` | Monitor list, Windows API calls |
 | `Settings.cs`, `SettingsForm.cs`, `Theme.cs`, `IconArt.cs` | Settings file, startup, log, settings window, look |

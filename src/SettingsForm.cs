@@ -10,16 +10,19 @@ namespace OLEDilema
     {
         const int Edge = 20, CardWidth = 540;
 
-        const string Hint = "Changes apply immediately", NotSaved = "Could not save in this folder";
+        const string Hint = "Changes apply immediately", NotSaved = "Could not save in this folder",
+            TakenText = "Another program uses this shortcut";
 
         public event Action Changed, ShowWearMap;
+        public event Action<bool> CapturingShortcut;
         bool loading = true;         // while the fields are filled in by code, nothing is saved
         readonly Settings cfg;
         readonly List<MonitorInfo> found = MonitorInfo.All();
         readonly List<Toggle> monitorToggles = new List<Toggle>();
         readonly NumberBox idle, full, half, unused, fade, standby;
+        readonly ShortcutBox shortcut;
         readonly Button desktop;
-        readonly Toggle halfOn, unusedOn, standbyOn, pad, click, move, startup, dim, wear;
+        readonly Toggle halfOn, unusedOn, standbyOn, pad, move, startup, shortcutOn, dim, wear;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
@@ -69,9 +72,7 @@ namespace OLEDilema
             Row("Then enter standby", "After this long in black; 0 = immediately", standbyOn, standby);
 
             Section("When it wakes");
-            Row("On a key, when you work on it", "In a window on it, or Shift with the mouse on it", null, null);
-            click = new Toggle("On a click on the black screen", cfg.MouseClickWakes);
-            Row("On a click on the black screen", "A double-click always wakes it", click, null);
+            Row("On a click on it, or a key when you work on it", "In a window on it, or Shift with the mouse on it", null, null);
             move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
             Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
             pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
@@ -84,6 +85,9 @@ namespace OLEDilema
             desktop.Height = 28;
             desktop.Click += delegate { CreateShortcut(); };
             Row("Desktop shortcut", "Double-click it to black out the protected monitors", null, desktop);
+            shortcutOn = new Toggle("Shortcut: all monitors to standby", cfg.ShortcutOn);
+            shortcut = new ShortcutBox("Shortcut for all monitors to standby", cfg.Shortcut);
+            Row("Shortcut: all monitors to standby", "Any key or click wakes them all", shortcutOn, shortcut);
             dim = new Toggle("Lower brightness while the PC is locked", cfg.DimWhenLocked);
             Row("Lower brightness while the PC is locked", "Only if standby does not hold; restored on unlock", dim, null);
             wear = new Toggle("Keep a wear map", cfg.WearMap);
@@ -96,6 +100,10 @@ namespace OLEDilema
             half.Enabled = halfOn.Checked;
             unusedOn.CheckedChanged += delegate { unused.Enabled = unusedOn.Checked; };
             standbyOn.CheckedChanged += delegate { standby.Enabled = standbyOn.Checked; };
+            shortcutOn.CheckedChanged += delegate { shortcut.Enabled = shortcutOn.Checked; };
+            shortcut.Enabled = shortcutOn.Checked;
+            shortcut.Capturing += delegate(bool on) { if (CapturingShortcut != null) CapturingShortcut(on); };
+            shortcut.Refused += delegate(string problem) { Say(problem ?? Hint, problem != null); };
             unused.Enabled = unusedOn.Checked;
             standby.Enabled = standbyOn.Checked;
 
@@ -109,10 +117,12 @@ namespace OLEDilema
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, click, move, pad, dim, wear }) t.CheckedChanged += delegate { Apply(); };
+            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, move, pad, shortcutOn, dim, wear }) t.CheckedChanged += delegate { Apply(); };
             foreach (NumberBox n in new[] { idle, full, half, unused, fade, standby }) n.ValueChanged += Apply;
+            shortcut.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
             RefreshSystem();
+            if (Shortcut.Taken) Say(TakenText, true);
             loading = false;
             ClientSize = new Size(CardWidth + 2 * Edge, y + 32 + Edge);
             ActiveControl = close;
@@ -170,8 +180,7 @@ namespace OLEDilema
             bool ok = true;
             try { DesktopShortcut.Create(); }
             catch (Exception ex) { ok = false; Log.Write("Desktop shortcut: " + ex.Message); }
-            hint.Text = ok ? "Shortcut is on the desktop" : "Could not create the shortcut";
-            hint.ForeColor = ok ? Theme.Muted : Theme.Error;
+            Say(ok ? "Shortcut is on the desktop" : "Could not create the shortcut", !ok);
             RefreshSystem();
         }
 
@@ -182,9 +191,14 @@ namespace OLEDilema
             SetTwins(changed, changed.Checked);
             bool none = !monitorToggles.Exists(delegate(Toggle t) { return t.Checked; });
             if (none) SetTwins(changed, true);
-            hint.Text = none ? "Choose at least one monitor" : Hint;
-            hint.ForeColor = none ? Theme.Error : Theme.Muted;
+            Say(none ? "Choose at least one monitor" : Hint, none);
             if (!none) Apply();
+        }
+
+        void Say(string text, bool error)
+        {
+            hint.Text = text;
+            hint.ForeColor = error ? Theme.Error : Theme.Muted;
         }
 
         /// <summary>Two monitors of the same model have the same ID, so they are always protected together.</summary>
@@ -290,9 +304,10 @@ namespace OLEDilema
             fade.Value = d.FadeSeconds;
             standbyOn.Checked = d.Standby;
             standby.Value = (decimal)d.StandbyMinutes;
-            click.Checked = d.MouseClickWakes;
             move.Checked = d.MouseMoveWakes;
             pad.Checked = d.GamepadIsActivity;
+            shortcutOn.Checked = d.ShortcutOn;
+            shortcut.Value = d.Shortcut;
             dim.Checked = d.DimWhenLocked;
             wear.Checked = d.WearMap;
             loading = false;
@@ -318,18 +333,17 @@ namespace OLEDilema
             cfg.Standby = standbyOn.Checked;
             cfg.StandbyMinutes = (double)standby.Value;
             cfg.GamepadIsActivity = pad.Checked;
-            cfg.MouseClickWakes = click.Checked;
+            cfg.ShortcutOn = shortcutOn.Checked;
+            cfg.Shortcut = shortcut.Value;
             cfg.MouseMoveWakes = move.Checked;
             cfg.DimWhenLocked = dim.Checked;
             cfg.WearMap = wear.Checked;
             bool saved = cfg.TrySave();
             loading = false;
-            if (!saved || hint.Text == NotSaved)
-            {
-                hint.Text = saved ? Hint : NotSaved;
-                hint.ForeColor = saved ? Theme.Muted : Theme.Error;
-            }
             if (Changed != null) Changed();
+            if (!saved) Say(NotSaved, true);
+            else if (Shortcut.Taken) Say(TakenText, true);
+            else if (hint.Text == NotSaved || hint.Text == TakenText) Say(Hint, false);
         }
     }
 }

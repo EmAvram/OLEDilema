@@ -24,6 +24,8 @@ namespace OLEDilema
         const int ClickGraceMs = 400;  // clicks only reach us on the black screen, so a shorter wait is enough
         const int GraceMs = 1000;      // after "Black out now", ignore the click/key that gave the command
         const int MoveGraceMs = 3000;  // the hand still leaves the mouse after that click
+        const int OffWaitMs = 10000;   // all monitors in standby, but a bump lit them: send them back after this long
+        const int TrimMs = 30 * 60 * 1000;
         const int ClearMove = 150;     // mouse steps within a second, a few millimetres: more than a bump
 
         Settings cfg;
@@ -53,7 +55,8 @@ namespace OLEDilema
         bool noiseOn, noisy;      // the Windows counter keeps growing for no reason
         uint moveStart;
         int moveSum;
-        bool trimPending = true;  // once after startup and after the settings window closes
+        bool trimPending = true;  // after startup and after the settings window closes
+        uint lastTrim;
         bool standbySent, locked;
         bool displayOn = true;
         uint lockTimer;           // the lock, or the last time the monitors lit up while locked
@@ -63,6 +66,11 @@ namespace OLEDilema
         bool dimRequested, quitting;
         bool coverAll;            // black on all monitors, not only the protected ones
         bool allProtected;        // when it went black, there was no unprotected monitor to work on
+        bool allOff;              // the shortcut or the menu sent all monitors to standby: any key or click wakes them all
+        bool offPending;          // waiting for the keys to be released, otherwise releasing them would wake the monitors
+        uint offAt, litAt;        // when we sent them to standby, and when something lit them again
+        int offWait;              // wait before sending them back; grows if something keeps lighting them
+        uint offWokenAt;
         SettingsForm settingsForm;
         readonly uint[] padPacket = new uint[4];
         readonly bool[] padPresent = new bool[4];
@@ -76,7 +84,7 @@ namespace OLEDilema
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
-            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastTopmost = Native.Now() - 60000;
+            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastTopmost = offWokenAt = Native.Now() - 60000;
 
             cfg = Settings.Load();
             bool sure = true, saved = true;
@@ -93,7 +101,7 @@ namespace OLEDilema
             miBlack = new ToolStripMenuItem("Black out monitor now", null, delegate { ToggleBlack(false); });
             ToolStripMenuItem all = new ToolStripMenuItem("All monitors");
             all.DropDownItems.Add("Black out", null, delegate { ToggleBlack(true); });
-            all.DropDownItems.Add("Power off", null, delegate { AllOff(); });
+            all.DropDownItems.Add("Standby", null, delegate { AllOff(); });
             miPause = new ToolStripMenuItem("Pause");
             AddPause("30 minutes", 30);
             AddPause("1 hour", 60);
@@ -143,6 +151,7 @@ namespace OLEDilema
             if (Native.SessionLocked()) StartLocked();
             MonitorControl.Init(cfg);
             SwitchWearMap();
+            SetShortcut();
 
             timer.Tick += delegate { Tick(); };
             timer.Interval = WatchTick;
@@ -156,7 +165,7 @@ namespace OLEDilema
             else if (!sure) OpenSettings();
             else if (showWelcome && saved)
                 tray.ShowBalloonTip(8000, "OLEDilema is active",
-                    "Double-click the icon to black out the monitor, double-click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
+                    "Double-click the icon to black out the monitor, click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
         }
 
         static void StyleMenus(ToolStripDropDownMenu menu)
@@ -308,7 +317,12 @@ namespace OLEDilema
                 UpdateIcon();
                 string tip = "OLEDilema - " + (paused ? PauseText() : "active");
                 if (tray.Text != tip) tray.Text = tip;
-                if (trimPending) { trimPending = false; Native.TrimMemory(); }
+                if (trimPending || now - lastTrim > TrimMs)
+                {
+                    trimPending = false;
+                    lastTrim = now;
+                    Native.TrimMemory();
+                }
                 // Also while paused: the monitor is lit, so it ages.
                 if (wear != null && !locked && displayOn) { Targets(); wear.Tick(now); }
                 if (paused || locked) { dimmer.Clear(); return; }
@@ -386,6 +400,7 @@ namespace OLEDilema
             if (on == displayOn) return;
             displayOn = on;
             if (on) standbySent = false;      // while Windows had them off, the command may not have reached the monitor
+            if (on) litAt = Native.Now();
             if (!on || !locked) return;
             uint now = Native.Now();
             // They lit up right after we turned them off: not a person. Try less often, so the monitors do not flicker.
@@ -396,10 +411,11 @@ namespace OLEDilema
 
         void TickBlack(uint now, bool unexplained)
         {
+            if (offPending) { TickOffPending(now); return; }
             if (Native.Diff(now, stateStart) < GraceMs)
             {
                 // Only in the first part of the grace period, so the Esc we send does not wake the screen.
-                if (Native.Diff(now, stateStart) < GraceMs - 400
+                if (!allOff && Native.Diff(now, stateStart) < GraceMs - 400
                     && (!unusedMode || FocusOnOled()) && Native.DismissShellPanel())
                     Log.Write("Windows panel closed (Start/Search)");
                 return;
@@ -414,6 +430,7 @@ namespace OLEDilema
                 UncoverOthers("unknown input", GraceMs);
                 if (state != State.Black) return;
             }
+            if (allOff) TickAllOff(now);
 
             if (Native.Diff(now, lastTopmost) >= 1000)
             {
@@ -428,6 +445,30 @@ namespace OLEDilema
                 standbySent = true;
                 MonitorControl.Standby(Targets().ConvertAll(delegate(MonitorInfo m) { return m.Id; }));
             }
+        }
+
+        void TickOffPending(uint now)
+        {
+            int waited = Native.Diff(now, stateStart);
+            if (Native.AnyKeyDown() && waited < 10000) return;       // not forever, in case Windows believes a key is stuck
+            if (Native.DismissShellPanel()) return;                  // only without held keys: Ctrl+Shift+Esc opens Task Manager
+            if (waited < 1000) return;
+            offPending = false;
+            stateStart = offAt = now;
+            offWait = OffWaitMs;
+            Log.Write("All monitors to standby");
+            MonitorsOff();
+        }
+
+        /// <summary>A bump of the mouse makes Windows light the monitors, still black: send them back.</summary>
+        void TickAllOff(uint now)
+        {
+            if (!displayOn || Native.Diff(now, litAt) < offWait || IdleMs() < 5000 || Native.Diff(now, offAt) < offWait) return;
+            // Something other than a person keeps lighting them: try less often, so they do not flicker.
+            offWait = Native.Diff(litAt, offAt) < 10000 ? Math.Min(offWait * 2, OffWaitMs * 32) : OffWaitMs;
+            offAt = now;
+            Log.Write("All monitors back to standby");
+            MonitorsOff();
         }
 
         /// <summary>The black does not cover such a window, but standby does, so we stop waiting.</summary>
@@ -461,15 +502,8 @@ namespace OLEDilema
                 Rectangle where = m.Bounds;
                 o.Clicked += delegate
                 {
-                    if (!cfg.MouseClickWakes) return;
                     if (OnOled(where)) WakeByUser("click", ClickGraceMs);
                     else UncoverOthers("click", ClickGraceMs);
-                };
-                // A way out if the keyboard stops responding.
-                o.DoubleClicked += delegate
-                {
-                    if (OnOled(where)) WakeByUser("double-click", ClickGraceMs);
-                    else UncoverOthers("double-click", ClickGraceMs);
                 };
                 o.ShowOn(m.Bounds);
                 overlays.Add(o);
@@ -497,7 +531,8 @@ namespace OLEDilema
             Log.Write((state == State.Black ? "Woken (" : "Cancelled (") + reason + ")");
             CloseOverlays();
             if (state == State.Black) dimmer.Clear();
-            coverAll = false;
+            if (allOff) offWokenAt = Native.Now();
+            coverAll = allOff = offPending = false;
             unusedMode = false;
             state = State.Watching;
             MonitorControl.WakeUp();
@@ -614,12 +649,13 @@ namespace OLEDilema
 
         void WakeByUser(string reason, int grace = GraceMs)
         {
-            if (state == State.Black && Native.Diff(Native.Now(), stateStart) >= grace) Wake(reason);
+            if (state == State.Black && !offPending && Native.Diff(Native.Now(), stateStart) >= grace) Wake(reason);
         }
 
         /// <summary>After "All monitors": wakes only the unprotected monitors; the protected ones wait until they are used.</summary>
         void UncoverOthers(string reason, int grace)
         {
+            if (allOff) { WakeByUser(reason, grace); return; }
             if (!coverAll || state != State.Black || Native.Diff(Native.Now(), stateStart) < grace) return;
             Targets();
             List<Overlay> others = overlays.FindAll(delegate(Overlay o) { return !OnOled(o.Bounds); });
@@ -672,6 +708,7 @@ namespace OLEDilema
             if (m.Msg == MsgShowSettings) { OpenSettings(); return; }
             else if (m.Msg == MsgBlack) { if (state != State.Black) ToggleBlack(false); return; }
             else if (m.Msg == MsgAllOff) { AllOff(); return; }
+            else if (m.Msg == Shortcut.WM_HOTKEY) { OnShortcut(); return; }
             else if (m.Msg == 0x218 && m.WParam.ToInt64() == 0x8013)      // PBT_POWERSETTINGCHANGE
             {
                 OnDisplayPower(Marshal.ReadInt32(m.LParam, 20));
@@ -757,12 +794,22 @@ namespace OLEDilema
         {
             Wake("command");
             coverAll = true;
-            GoBlack("all off");
-            Timer t = new Timer();
-            t.Interval = 1000;         // let the menu click finish, otherwise it would wake them again
-            t.Tick += delegate { t.Dispose(); if (state == State.Black) MonitorsOff(); };
-            t.Start();
+            GoBlack("all monitors to standby");
+            allOff = offPending = state == State.Black;
         }
+
+        /// <summary>
+        /// Pressed again, it wakes them all. Its first key has usually done that already, just before Windows told us about
+        /// the combination, and then it must not send them back.
+        /// </summary>
+        void OnShortcut()
+        {
+            if (locked || offPending) return;
+            if (allOff) Wake("shortcut");
+            else if (Native.Now() - offWokenAt > 2000) AllOff();
+        }
+
+        void SetShortcut() { Shortcut.Set(Handle, cfg.ShortcutOn ? cfg.Shortcut : Keys.None); }
 
         void MonitorsOff()
         {
@@ -824,7 +871,8 @@ namespace OLEDilema
             {
                 settingsForm = new SettingsForm(cfg);
                 settingsForm.FormClosed += delegate { Log.Write("Settings: " + cfg); settingsForm.Dispose(); settingsForm = null; trimPending = true; };
-                settingsForm.Changed += delegate { targets = null; SwitchWearMap(); Touch(); };
+                settingsForm.Changed += delegate { targets = null; SwitchWearMap(); SetShortcut(); Touch(); };
+                settingsForm.CapturingShortcut += delegate(bool on) { if (on) Shortcut.Set(Handle, Keys.None); else SetShortcut(); };
                 settingsForm.ShowWearMap += ShowWearMap;
                 settingsForm.Show();
             }
@@ -892,6 +940,7 @@ namespace OLEDilema
             if (wear != null) wear.Save();
             MonitorControl.RestoreNow(4000);
             input.Stop();
+            Shortcut.Set(Handle, Keys.None);
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.SessionSwitch -= OnSession;
             SystemEvents.UserPreferenceChanged -= OnPreference;

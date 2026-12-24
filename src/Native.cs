@@ -86,6 +86,15 @@ namespace OLEDilema
         [DllImport("xinput1_4.dll")] public static extern int XInputGetState(int user, out XINPUT_STATE state);
 
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+
+        /// <summary>Any key or mouse button held right now.</summary>
+        public static bool AnyKeyDown()
+        {
+            for (int key = 1; key < 255; key++) if (GetAsyncKeyState(key) < 0) return true;
+            return false;
+        }
+
         [DllImport("user32.dll")] static extern bool GetWindowBand(IntPtr h, out uint band);   // undocumented
         [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
@@ -116,8 +125,8 @@ namespace OLEDilema
         [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
 
         /// <summary>
-        /// Gives back memory only used at startup or by the settings window. Called rarely: repeated, it would cost
-        /// CPU time to bring back the pages we really need.
+        /// Gives back memory only used at startup, by the settings window or by finished work. Takes about 20 ms of CPU
+        /// time, so it is called rarely.
         /// </summary>
         public static void TrimMemory()
         {

@@ -6,7 +6,6 @@ using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace OLEDilema
@@ -49,11 +48,21 @@ namespace OLEDilema
         readonly List<Grid> grids = new List<Grid>();
         readonly float[] linear = new float[256];      // pixel value -> light
         volatile bool busy;
+        int[] pixels = new int[0];       // reused by every sample, or .NET would keep piling up old ones; may be larger than needed
         uint lastTick = Native.Now();
 
         public WearMap()
         {
             for (int i = 0; i < 256; i++) linear[i] = (float)Math.Pow(i / 255.0, 2.2);
+        }
+
+        /// <summary>Only letters and digits. Not Regex: it would take more memory than the whole map.</summary>
+        static string FileName(string id)
+        {
+            char[] c = id.ToCharArray();
+            for (int i = 0; i < c.Length; i++)
+                if (!((c[i] >= 'A' && c[i] <= 'Z') || (c[i] >= 'a' && c[i] <= 'z') || (c[i] >= '0' && c[i] <= '9'))) c[i] = '_';
+            return new string(c);
         }
 
         /// <summary>Totals of a monitor that disappeared (standby, unplugged) are kept, it usually comes back.</summary>
@@ -62,7 +71,7 @@ namespace OLEDilema
             foreach (Grid g in grids) g.Present = false;
             foreach (MonitorInfo m in monitors)
             {
-                string key = Regex.Replace(m.Id, "[^A-Za-z0-9]", "_");
+                string key = FileName(m.Id);
                 if (m.Bounds.Height > m.Bounds.Width) key += "-portrait";
                 // Monitors of the same model have the same ID.
                 string unique = key;
@@ -116,12 +125,12 @@ namespace OLEDilema
                 w = g.W;
                 h = g.H;
             }
-            int[] pixels = Capture(j.Area, w, h);
-            if (pixels == null) return;
+            if (!Capture(j.Area, w, h)) return;
+            int cells = w * h;
             lock (gate)
             {
-                if (g.Light == null || g.Light.Length != pixels.Length) return;      // started over meanwhile
-                for (int i = 0; i < pixels.Length; i++)
+                if (g.Light == null || g.Light.Length != cells) return;      // started over meanwhile
+                for (int i = 0; i < cells; i++)
                 {
                     int p = pixels[i];
                     // Blue counts a little more: blue pixels age fastest.
@@ -149,19 +158,19 @@ namespace OLEDilema
         [DllImport("gdi32.dll")]
         static extern bool StretchBlt(IntPtr dc, int x, int y, int w, int h, IntPtr from, int fx, int fy, int fw, int fh, uint op);
 
-        /// <summary>The screen area averaged down to w x h pixels by Windows, or null if it cannot be read now.</summary>
-        static int[] Capture(Rectangle area, int w, int h)
+        /// <summary>The screen area averaged down to w x h pixels by Windows; false if it cannot be read now.</summary>
+        bool Capture(Rectangle area, int w, int h)
         {
             IntPtr screen = IntPtr.Zero, memory = IntPtr.Zero, bitmap = IntPtr.Zero, old = IntPtr.Zero, bits;
             try
             {
                 screen = GetDC(IntPtr.Zero);
-                if (screen == IntPtr.Zero) return null;
+                if (screen == IntPtr.Zero) return false;
                 memory = CreateCompatibleDC(screen);
-                if (memory == IntPtr.Zero) return null;
+                if (memory == IntPtr.Zero) return false;
                 int[] info = { 40, w, -h, (32 << 16) | 1, 0, 0, 0, 0, 0, 0, 0 };      // BITMAPINFOHEADER, top row first
                 bitmap = CreateDIBSection(screen, info, 0, out bits, IntPtr.Zero, 0);
-                if (bitmap == IntPtr.Zero) return null;
+                if (bitmap == IntPtr.Zero) return false;
                 old = SelectObject(memory, bitmap);
                 SetStretchBltMode(memory, 4);      // HALFTONE = average, not every 20th pixel
                 // In strips, because Windows makes a temporary copy of the area at full size.
@@ -170,12 +179,12 @@ namespace OLEDilema
                     int rows = Math.Min(StripRows, h - row);
                     int top = area.Height * row / h, bottom = area.Height * (row + rows) / h;
                     if (!StretchBlt(memory, 0, row, w, rows, screen, area.X, area.Y + top, area.Width, bottom - top, 0xCC0020))
-                        return null;
+                        return false;
                 }
                 GdiFlush();
-                int[] pixels = new int[w * h];
-                Marshal.Copy(bits, pixels, 0, pixels.Length);
-                return pixels;
+                if (pixels.Length < w * h) pixels = new int[w * h];
+                Marshal.Copy(bits, pixels, 0, w * h);
+                return true;
             }
             finally
             {

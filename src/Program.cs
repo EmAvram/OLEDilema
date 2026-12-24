@@ -8,7 +8,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OLEDilema")]
 [assembly: AssemblyProduct("OLEDilema")]
 [assembly: AssemblyDescription("Burn-in protection for OLED monitors")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 namespace OLEDilema
 {
@@ -24,7 +24,7 @@ namespace OLEDilema
         }
 
         // Arguments: --install (start with Windows, desktop shortcut, launch), --quit, --black (black out now),
-        //            --all-off (power off all monitors),
+        //            --all-off (all monitors to standby),
         //            --data <folder> (separate settings, for tests), --make-icon <file>
         [STAThread]
         static int Main(string[] args)

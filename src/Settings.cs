@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace OLEDilema
@@ -18,7 +19,8 @@ namespace OLEDilema
         public bool Standby = true;             // after this many minutes in black, the protected monitor enters standby
         public double StandbyMinutes = 15;      // 0 = immediately
         public bool GamepadIsActivity = true;
-        public bool MouseClickWakes = false;
+        public bool ShortcutOn = true;          // key combination: all monitors to standby
+        public Keys Shortcut = OLEDilema.Shortcut.Default;
         public bool MouseMoveWakes = false;     // clear movement over the black screen
         public bool LogEnabled = false;
         public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
@@ -52,7 +54,8 @@ namespace OLEDilema
                     case "Standby": s.Standby = v != "0"; break;
                     case "StandbyMinutes": if (num) s.StandbyMinutes = d; break;
                     case "GamepadIsActivity": s.GamepadIsActivity = v == "1"; break;
-                    case "MouseClickWakes": s.MouseClickWakes = v == "1"; break;
+                    case "ShortcutOn": s.ShortcutOn = v != "0"; break;
+                    case "Shortcut": s.Shortcut = OLEDilema.Shortcut.Parse(v); break;
                     case "MouseMoveWakes": s.MouseMoveWakes = v == "1"; break;
                     case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
                     case "WearMap": s.WearMap = v == "1"; break;
@@ -97,7 +100,8 @@ namespace OLEDilema
                 "Standby=" + (Standby ? "1" : "0"),
                 "StandbyMinutes=" + StandbyMinutes.ToString(ci),
                 "GamepadIsActivity=" + (GamepadIsActivity ? "1" : "0"),
-                "MouseClickWakes=" + (MouseClickWakes ? "1" : "0"),
+                "ShortcutOn=" + (ShortcutOn ? "1" : "0"),
+                "Shortcut=" + OLEDilema.Shortcut.ToText(Shortcut),
                 "MouseMoveWakes=" + (MouseMoveWakes ? "1" : "0"),
                 "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
                 "WearMap=" + (WearMap ? "1" : "0"),
@@ -198,7 +202,7 @@ namespace OLEDilema
             link.WorkingDirectory = Path.GetDirectoryName(exe);
             // By resource number, not ",0": Windows caches the icon by this text and could keep showing an old one.
             link.IconLocation = exe + ",-32512";
-            link.Description = "Blacks out the protected monitors. Double-click the black screen to wake them.";
+            link.Description = "Blacks out the protected monitors. Click the black screen to wake them.";
             link.Save();
             Native.IconChanged(FilePath);
         }

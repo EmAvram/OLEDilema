@@ -13,7 +13,7 @@ namespace OLEDilema
         static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
 
-        public event Action Clicked, DoubleClicked;
+        public event Action Clicked;
         bool solid;
         Rectangle area;      // kept separately: Windows may resize the window when scaling changes
 
@@ -94,12 +94,6 @@ namespace OLEDilema
         {
             base.OnMouseDown(e);
             if (solid && Clicked != null) Clicked();
-        }
-
-        protected override void OnMouseDoubleClick(MouseEventArgs e)
-        {
-            base.OnMouseDoubleClick(e);
-            if (solid && DoubleClicked != null) DoubleClicked();
         }
     }
 }
