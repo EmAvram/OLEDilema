@@ -21,7 +21,7 @@ namespace OLEDGuard
     /// </summary>
     internal class InputReader : NativeWindow
     {
-        public const int Slow = 500, Fast = 80;      // Windows queues up to 10000 messages: enough even at 8000 Hz
+        public const int Slow = 500, Medium = 200, Fast = 80;      // Windows queues up to 10000 messages: enough even at 8000 Hz
         const int Header = 24;                       // RAWINPUTHEADER on 64-bit
         const int RawMouse = 0, RawKeyboard = 1;     // anything else is a controller (HID)
 

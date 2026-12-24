@@ -11,12 +11,15 @@ good. OLEDGuard blacks out the monitors you choose anyway, and leaves the others
 
 1. **Dims, then goes black** after 5 minutes without input (10 for a full-screen movie or game). On an OLED, black means
    the pixels are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
-2. **Also when you only work on another monitor**: 5 minutes without a click, scroll, key or controller button on the
+2. **Dims to half brightness after 1 minute** while you work on another monitor, without a full-screen movie or game on it.
+   It comes back when you use it or rest the mouse on it for half a second. This is a see-through dark window; the monitor's
+   own brightness setting is not touched.
+3. **Goes black when you only work on another monitor**: 5 minutes without a click, scroll, key or controller button on the
    protected one. Only moving the mouse does not count as using it, even if it is your only monitor.
-3. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
+4. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
    chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
    to "Always on top", standby comes after 10 seconds.
-4. **While the PC is locked**, asks all monitors for standby; if something wakes them right away, lowers the brightness of
+5. **While the PC is locked**, asks all monitors for standby; if something wakes them right away, lowers the brightness of
    the protected ones until you unlock.
 
 All of these times can be changed in the settings, except the 10 seconds before the early standby.
@@ -76,7 +79,7 @@ folder. Settings are kept in `settings.ini`, next to the program.
 |---|---|
 | `TrayApp.cs` | The main logic: when to dim, go black and wake; tray menu; locked PC |
 | `InputReader.cs`, `PadReader.cs` | Keyboard, mouse and controller activity (Raw Input) |
-| `Overlay.cs` | The black window over a monitor |
+| `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
 | `MonitorControl.cs` | Standby and brightness (DDC/CI, Windows HDR) |
 | `Monitors.cs`, `Native.cs` | Monitor list, Windows API calls |
 | `Settings.cs`, `SettingsForm.cs`, `Theme.cs`, `IconArt.cs` | Settings file, startup, log, settings window, look |

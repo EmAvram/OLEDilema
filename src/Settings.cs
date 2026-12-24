@@ -13,6 +13,7 @@ namespace OLEDGuard
         public double IdleMinutes = 5;          // desktop / ordinary applications
         public double FullscreenMinutes = 10;   // full-screen movie or game
         public double UnusedMinutes = 5;       // working only on other monitors; 0 = disabled
+        public double DimMinutes = 1;           // half brightness while you use another monitor; 0 = disabled
         public int FadeSeconds = 10;            // warning: dims gradually
         public bool Standby = true;             // after this many minutes in black, the protected monitor enters standby
         public double StandbyMinutes = 15;      // 0 = immediately
@@ -45,6 +46,7 @@ namespace OLEDGuard
                     case "IdleMinutes": if (num && d > 0) s.IdleMinutes = d; break;
                     case "FullscreenMinutes": if (num && d > 0) s.FullscreenMinutes = d; break;
                     case "UnusedMinutes": if (num) s.UnusedMinutes = d; break;
+                    case "DimMinutes": if (num) s.DimMinutes = d; break;
                     case "FadeSeconds": if (num) s.FadeSeconds = (int)Math.Min(d, 60); break;
                     case "Standby": s.Standby = v != "0"; break;
                     case "StandbyMinutes": if (num) s.StandbyMinutes = d; break;
@@ -88,6 +90,7 @@ namespace OLEDGuard
                 "IdleMinutes=" + IdleMinutes.ToString(ci),
                 "FullscreenMinutes=" + FullscreenMinutes.ToString(ci),
                 "UnusedMinutes=" + UnusedMinutes.ToString(ci),
+                "DimMinutes=" + DimMinutes.ToString(ci),
                 "FadeSeconds=" + FadeSeconds.ToString(ci),
                 "Standby=" + (Standby ? "1" : "0"),
                 "StandbyMinutes=" + StandbyMinutes.ToString(ci),

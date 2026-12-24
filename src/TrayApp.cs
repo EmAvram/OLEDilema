@@ -29,6 +29,7 @@ namespace OLEDGuard
         Settings cfg;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Timer timer = new Timer();
+        readonly UnusedDimmer dimmer = new UnusedDimmer();
         Icon iconOn, iconPaused;
         bool iconsLight;
         readonly List<Overlay> overlays = new List<Overlay>();
@@ -68,8 +69,9 @@ namespace OLEDGuard
 
         public TrayApp(bool showWelcome, bool startBlack)
         {
+            // Never shown. ShowInTaskbar must stay on: otherwise it gets a hidden owner window, and a request to close that one
+            // would destroy this window without us knowing.
             Text = HostTitle;
-            ShowInTaskbar = false;
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
@@ -188,6 +190,7 @@ namespace OLEDGuard
             {
                 targets = FindTargets();
                 oledBounds = targets.ConvertAll(delegate(MonitorInfo m) { return m.Bounds; });
+                dimmer.SetMonitors(oledBounds);
             }
             return targets;
         }
@@ -215,10 +218,12 @@ namespace OLEDGuard
             return oledBounds.Exists(delegate(Rectangle b) { return b.IntersectsWith(r); });
         }
 
-        bool CursorOnOled()
+        bool CursorOnOled() { return OnOled(CursorArea()); }
+
+        static Rectangle CursorArea()
         {
             Native.POINT p;
-            return Native.GetCursorPos(out p) && OnOled(new Rectangle(p.X, p.Y, 1, 1));
+            return Native.GetCursorPos(out p) ? new Rectangle(p.X, p.Y, 1, 1) : Rectangle.Empty;
         }
 
         bool CursorOnBlack()
@@ -227,12 +232,20 @@ namespace OLEDGuard
             return Native.GetCursorPos(out p) && overlays.Exists(delegate(Overlay o) { return o.Bounds.Contains(p.X, p.Y); });
         }
 
-        bool FocusOnOled()
+        bool FocusOnOled() { return OnOled(FocusArea()); }
+
+        /// <summary>The monitor of the active window. The desktop spans all monitors, so there the mouse decides.</summary>
+        static Rectangle FocusArea()
+        {
+            Rectangle window = ActiveWindowArea();
+            return window.IsEmpty ? CursorArea() : window;
+        }
+
+        /// <summary>Empty if only the desktop is active.</summary>
+        static Rectangle ActiveWindowArea()
         {
             IntPtr h = Native.GetForegroundWindow();
-            // The desktop spans all monitors, so there the mouse decides.
-            if (h == IntPtr.Zero || Native.IsDesktop(h)) return CursorOnOled();
-            return OnOled(Screen.FromHandle(h).Bounds);
+            return h == IntPtr.Zero || Native.IsDesktop(h) ? Rectangle.Empty : Screen.FromHandle(h).Bounds;
         }
 
         /// <summary>
@@ -289,8 +302,10 @@ namespace OLEDGuard
                 string tip = "OLEDGuard - " + (paused ? PauseText() : "active");
                 if (tray.Text != tip) tray.Text = tip;
                 if (trimPending) { trimPending = false; Native.TrimMemory(); }
-                if (paused || locked) return;
+                if (paused || locked) { dimmer.Clear(); return; }
                 Targets();
+                if (cfg.DimMinutes > 0) dimmer.Tick(now, cfg.DimMinutes, ActiveWindowArea());
+                input.Period = dimmer.Active ? InputReader.Medium : InputReader.Slow;     // a click must light it at once
                 // "Is something full screen?" is only checked once the shortest interval has already passed.
                 bool idleDue = IdleMs() >= FadeStart(Math.Min(cfg.IdleMinutes, cfg.FullscreenMinutes));
                 bool unusedDue = cfg.UnusedMinutes > 0 && Native.Diff(now, lastOledUse) >= FadeStart(cfg.UnusedMinutes);
@@ -457,6 +472,7 @@ namespace OLEDGuard
         {
             if (state == State.Watching && !ShowOverlays()) return;
             foreach (Overlay o in overlays) o.MakeSolid();
+            dimmer.Clear();
             state = State.Black;
             stateStart = lastTopmost = Native.Now();
             standbySent = false;
@@ -471,6 +487,7 @@ namespace OLEDGuard
             if (state == State.Watching) return;
             Log.Write((state == State.Black ? "Woken (" : "Cancelled (") + reason + ")");
             CloseOverlays();
+            if (state == State.Black) dimmer.Clear();
             coverAll = false;
             unusedMode = false;
             state = State.Watching;
@@ -525,7 +542,7 @@ namespace OLEDGuard
         void CloseOverlays()
         {
             RestoreToasts();
-            foreach (Overlay o in overlays) { o.Close(); o.Dispose(); }
+            foreach (Overlay o in overlays) o.Dispose();
             overlays.Clear();
         }
 
@@ -544,6 +561,7 @@ namespace OLEDGuard
             if (b.PadButton && cfg.GamepadIsActivity) OnPad(now, true);
             if (b.Key)
             {
+                dimmer.Used(FocusArea());
                 if (KeyIsForOled()) WakeByUser("keyboard");
                 else UncoverOthers("keyboard", GraceMs);
                 lastActivity = now;
@@ -551,7 +569,11 @@ namespace OLEDGuard
                 if (FocusOnOled() || (state == State.Fading && MouseJustOnOled())) lastOledUse = now;
             }
             // The mouse can land on the OLED while you type on another monitor, so letters are not enough to wake it.
-            if (b.Tap && MouseJustOnOled()) WakeByUser("Shift, Ctrl or Alt with the mouse on it");
+            if (b.Tap && MouseJustOnOled())
+            {
+                dimmer.Used(CursorArea());
+                WakeByUser("Shift, Ctrl or Alt with the mouse on it");
+            }
         }
 
         void OnMouse(uint now, bool button, int move)
@@ -561,6 +583,8 @@ namespace OLEDGuard
             moveSum += move;
             if (!button && moveSum < 8) return;
             lastActivity = now;
+            if (button) dimmer.Used(CursorArea());
+            else if (moveSum >= ClearMove) dimmer.MouseAt(CursorArea().Location);
             if (CursorOnOled())
             {
                 lastOledMouse = now;
@@ -594,7 +618,7 @@ namespace OLEDGuard
             coverAll = false;
             RestoreToasts();           // the ones moved off-screen come back and land on a lit monitor
             lastTopmost = Native.Now() - 1000;
-            foreach (Overlay o in others) { overlays.Remove(o); o.Close(); o.Dispose(); }
+            foreach (Overlay o in others) { overlays.Remove(o); o.Dispose(); }
             tray.Text = "OLEDGuard - " + BlackText();
             Log.Write("Unprotected monitors woken (" + reason + ")");
         }
@@ -628,6 +652,7 @@ namespace OLEDGuard
                 else UncoverOthers("controller", GraceMs);
             }
             lastActivity = now;
+            dimmer.Used(FocusArea());
             if (FocusOnOled()) lastOledUse = now;
         }
 
@@ -642,8 +667,9 @@ namespace OLEDGuard
             {
                 OnDisplayPower(Marshal.ReadInt32(m.LParam, 20));
             }
-            else if (m.Msg == MsgQuit) { Quit(); return; }
-            else if (m.Msg == 0x16 && m.WParam != IntPtr.Zero) MonitorControl.RestoreNow(4000);    // WM_ENDSESSION: the PC is shutting down
+            // Asked to close by us or by another program, or the PC is shutting down (WM_ENDSESSION). Without this window
+            // the program would keep running but receive no keys.
+            else if (m.Msg == MsgQuit || m.Msg == Native.WM_CLOSE || (m.Msg == 0x16 && m.WParam != IntPtr.Zero)) { Quit(); return; }
             base.WndProc(ref m);
         }
 
@@ -676,6 +702,7 @@ namespace OLEDGuard
         void OnDisplayChanged(object sender, EventArgs e)
         {
             targets = null;
+            dimmer.Clear();
             if (!locked) MonitorControl.Restore();     // a monitor disconnected while dimmed may be back
             if (state != State.Black) MonitorControl.CheckAwake(cfg.Monitors);      // or while in standby
             if (state == State.Fading) Wake("monitor configuration changed");
@@ -691,6 +718,7 @@ namespace OLEDGuard
             if (e.Reason == SessionSwitchReason.SessionLock)
             {
                 StartLocked();
+                dimmer.Clear();
                 Wake("PC locked");
             }
             else if (e.Reason == SessionSwitchReason.SessionUnlock) EndLocked();
@@ -735,6 +763,7 @@ namespace OLEDGuard
         void Pause(int minutes)
         {
             Wake("pause");
+            dimmer.Clear();
             pausedUntil = minutes == 0 ? DateTime.MaxValue : DateTime.Now.AddMinutes(minutes);
             Log.Write("Paused " + (minutes == 0 ? "until resumed" : minutes + " min"));
         }
@@ -812,6 +841,7 @@ namespace OLEDGuard
             if (quitting) return;      // --quit repeats the command while waiting
             quitting = true;
             Wake("exit");
+            dimmer.Clear();
             timer.Stop();
             MonitorControl.RestoreNow(4000);
             input.Stop();

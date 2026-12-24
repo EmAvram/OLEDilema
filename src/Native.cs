@@ -57,6 +57,7 @@ namespace OLEDGuard
             public short LX, LY, RX, RY;
         }
 
+        public const int WM_CLOSE = 0x10;
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);

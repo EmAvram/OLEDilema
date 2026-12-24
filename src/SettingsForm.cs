@@ -17,9 +17,9 @@ namespace OLEDGuard
         readonly Settings cfg;
         readonly List<MonitorInfo> found = MonitorInfo.All();
         readonly List<Toggle> monitorToggles = new List<Toggle>();
-        readonly NumberBox idle, full, unused, fade, standby;
+        readonly NumberBox idle, full, half, unused, fade, standby;
         readonly Button desktop;
-        readonly Toggle unusedOn, standbyOn, pad, click, move, startup, dim;
+        readonly Toggle halfOn, unusedOn, standbyOn, pad, click, move, startup, dim;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
@@ -51,11 +51,14 @@ namespace OLEDGuard
                 Row(m.Name, m.Bounds.Width + " × " + m.Bounds.Height + (m.Primary ? ", primary monitor" : ""), t, null);
             }
 
-            Section("When it goes black");
+            Section("When it dims and goes black");
             idle = new NumberBox("When the PC is idle", cfg.IdleMinutes, 0.5m, 240, "min");
             Row("When the PC is idle", "No keys, mouse or controller", null, idle);
             full = new NumberBox("Full-screen movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
             Row("During a full-screen movie or game", "Also with no keys, mouse or controller", null, full);
+            halfOn = new Toggle("Dim while you use another monitor", cfg.DimMinutes > 0);
+            half = new NumberBox("Minutes before dimming", cfg.DimMinutes > 0 ? cfg.DimMinutes : new Settings().DimMinutes, 0.5m, 240, "min");
+            Row("Dim while you use another monitor", "Half brightness, until you use it or rest the mouse on it", halfOn, half);
             unusedOn = new Toggle("When you only use another monitor", cfg.UnusedMinutes > 0);
             unused = new NumberBox("Minutes, other monitor", cfg.UnusedMinutes > 0 ? cfg.UnusedMinutes : new Settings().UnusedMinutes, 0.5m, 240, "min");
             Row("When you only use another monitor", "No click, scroll or key on the protected one", unusedOn, unused);
@@ -84,6 +87,8 @@ namespace OLEDGuard
             dim = new Toggle("Lower brightness while the PC is locked", cfg.DimWhenLocked);
             Row("Lower brightness while the PC is locked", "Only if standby does not hold; restored on unlock", dim, null);
 
+            halfOn.CheckedChanged += delegate { half.Enabled = halfOn.Checked; };
+            half.Enabled = halfOn.Checked;
             unusedOn.CheckedChanged += delegate { unused.Enabled = unusedOn.Checked; };
             standbyOn.CheckedChanged += delegate { standby.Enabled = standbyOn.Checked; };
             unused.Enabled = unusedOn.Checked;
@@ -99,8 +104,8 @@ namespace OLEDGuard
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { unusedOn, standbyOn, click, move, pad, dim }) t.CheckedChanged += delegate { Apply(); };
-            foreach (NumberBox n in new[] { idle, full, unused, fade, standby }) n.ValueChanged += Apply;
+            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, click, move, pad, dim }) t.CheckedChanged += delegate { Apply(); };
+            foreach (NumberBox n in new[] { idle, full, half, unused, fade, standby }) n.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
             RefreshSystem();
             loading = false;
@@ -273,6 +278,8 @@ namespace OLEDGuard
             Settings d = new Settings();
             idle.Value = (decimal)d.IdleMinutes;
             full.Value = (decimal)d.FullscreenMinutes;
+            half.Value = (decimal)d.DimMinutes;
+            halfOn.Checked = d.DimMinutes > 0;
             unused.Value = (decimal)d.UnusedMinutes;
             unusedOn.Checked = d.UnusedMinutes > 0;
             fade.Value = d.FadeSeconds;
@@ -299,6 +306,7 @@ namespace OLEDGuard
             cfg.Monitors = ids;
             cfg.IdleMinutes = (double)idle.Value;
             cfg.FullscreenMinutes = (double)full.Value;
+            cfg.DimMinutes = halfOn.Checked ? (double)half.Value : 0;
             cfg.UnusedMinutes = unusedOn.Checked ? (double)unused.Value : 0;
             cfg.FadeSeconds = (int)fade.Value;
             cfg.Standby = standbyOn.Checked;

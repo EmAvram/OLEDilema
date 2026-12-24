@@ -49,19 +49,23 @@ namespace OLEDGuard
             Place();
         }
 
+        // A timer may still tick after Windows destroyed the window (at shutdown), hence the IsDisposed checks.
         public void Place()
         {
+            if (IsDisposed) return;
             Native.SetWindowPos(Handle, HWND_TOPMOST, area.X, area.Y, area.Width, area.Height, SWP_NOACTIVATE);
         }
 
         public void SetAlpha(double a)
         {
+            if (IsDisposed) return;
             Native.SetLayeredWindowAttributes(Handle, 0, (byte)Math.Max(0, Math.Min(255, a * 255)), 2);
         }
 
         /// <summary>Fully black: from now on clicks stay in the black window and do not reach applications.</summary>
         public void MakeSolid()
         {
+            if (IsDisposed) return;
             solid = true;
             SetAlpha(1);
             Native.SetWindowLong(Handle, -20, Native.GetWindowLong(Handle, -20) & ~Native.WS_EX_TRANSPARENT);
@@ -71,6 +75,7 @@ namespace OLEDGuard
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == Native.WM_CLOSE) return;      // another program must not remove the black; we use Dispose
             if (m.Msg == Native.WM_SETCURSOR && solid)
             {
                 Native.SetCursor(IntPtr.Zero);
