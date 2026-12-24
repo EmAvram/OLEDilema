@@ -297,9 +297,22 @@ namespace OLEDilema
             return !wasNoisy && !noisy;
         }
 
+        /// <summary>
+        /// If another program also listens to the controller, Windows keeps counting its reports. We no longer see them, so
+        /// they are noise from the start, not an unknown key that would wake the screens.
+        /// </summary>
+        void ListenToPads()
+        {
+            bool pads = !allOff && !locked;
+            if (input.Pads && !pads) noisy = true;
+            input.Pads = pads;
+            input.AskPads = allOff && !locked && cfg.GamepadIsActivity;
+        }
+
         void Tick()
         {
             uint now = Native.Now();
+            ListenToPads();
             PollGamepads(now);
             bool unexplained = UnexplainedInput(now);
             if (locked) TickLocked(now);
@@ -533,6 +546,7 @@ namespace OLEDilema
             if (state == State.Black) dimmer.Clear();
             if (allOff) offWokenAt = Native.Now();
             coverAll = allOff = offPending = false;
+            ListenToPads();
             unusedMode = false;
             state = State.Watching;
             MonitorControl.WakeUp();
@@ -796,6 +810,7 @@ namespace OLEDilema
             coverAll = true;
             GoBlack("all monitors to standby");
             allOff = offPending = state == State.Black;
+            ListenToPads();
         }
 
         /// <summary>

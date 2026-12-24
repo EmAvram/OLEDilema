@@ -39,6 +39,7 @@ namespace OLEDilema
         volatile bool stop;
         volatile int period = Slow;
         volatile uint lastRaw;
+        volatile bool wantPads = true, askPads;
 
         /// <summary>The last event received, including the "noise" of an untouched controller.</summary>
         public uint LastRaw { get { return lastRaw; } }
@@ -59,6 +60,23 @@ namespace OLEDilema
             set { if (period != value) { period = value; wakeUp.Set(); } }
         }
 
+        /// <summary>
+        /// Off while the monitors must stay in standby: Windows counts every report of a controller we listen to as input,
+        /// and an untouched DualSense sends ~250 per second, which would light the monitors at once.
+        /// </summary>
+        public bool Pads
+        {
+            get { return wantPads; }
+            set { if (wantPads != value) { wantPads = value; wakeUp.Set(); } }
+        }
+
+        /// <summary>Meanwhile, ask the controllers directly whether a button was pressed.</summary>
+        public bool AskPads
+        {
+            get { return askPads; }
+            set { if (askPads != value) { askPads = value; wakeUp.Set(); } }
+        }
+
         public void Stop() { stop = true; wakeUp.Set(); }
 
         void Run()
@@ -66,25 +84,24 @@ namespace OLEDilema
             CreateParams cp = new CreateParams();
             cp.Parent = new IntPtr(-3);              // HWND_MESSAGE
             CreateHandle(cp);
-            ushort[] usages = { 2, 4, 5, 6 };        // mouse, joystick, gamepad, keyboard
-            Native.RAWINPUTDEVICE[] d = new Native.RAWINPUTDEVICE[usages.Length];
-            for (int i = 0; i < d.Length; i++)
-            {
-                d[i].UsagePage = 1;
-                d[i].Usage = usages[i];
-                d[i].Flags = 0x100;                  // RIDEV_INPUTSINK: also when another window has the focus
-                d[i].Target = Handle;
-            }
-            if (!Native.RegisterRawInputDevices(d, (uint)d.Length, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE))))
-                Log.Write("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error());
+            Listen(true, 2, 6);                      // mouse, keyboard
+            bool padsOn = false;
+            PadPoller poller = null;
 
             const int capacity = 64 * 1024;
             IntPtr buffer = Marshal.AllocHGlobal(capacity);
             int alone = 0;                           // Shift, Ctrl or Alt held, with no other key or click since
             while (!stop)
             {
+                if (padsOn != wantPads) { padsOn = !padsOn; Listen(padsOn, 4, 5); }     // joystick, gamepad
                 wakeUp.WaitOne(period);
                 InputBatch b = new InputBatch();
+                if (askPads)
+                {
+                    if (poller == null) poller = new PadPoller();
+                    b.PadButton = poller.Pressed();
+                }
+                else if (poller != null) { poller.Dispose(); poller = null; }
                 while (true)
                 {
                     uint size = capacity;
@@ -133,8 +150,23 @@ namespace OLEDilema
 
                 if (!stop && (b.Key || b.Tap || b.MouseButton || b.PadButton || b.MouseMove > 0)) onInput(b);
             }
+            if (poller != null) poller.Dispose();
             DestroyHandle();
             Marshal.FreeHGlobal(buffer);
+        }
+
+        void Listen(bool on, params ushort[] usages)
+        {
+            Native.RAWINPUTDEVICE[] d = new Native.RAWINPUTDEVICE[usages.Length];
+            for (int i = 0; i < d.Length; i++)
+            {
+                d[i].UsagePage = 1;
+                d[i].Usage = usages[i];
+                d[i].Flags = on ? 0x100u : 1u;       // RIDEV_INPUTSINK: also when another window has the focus; or RIDEV_REMOVE
+                d[i].Target = on ? Handle : IntPtr.Zero;
+            }
+            if (!Native.RegisterRawInputDevices(d, (uint)d.Length, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE))))
+                Log.Write("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error());
         }
     }
 }

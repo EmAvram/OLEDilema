@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 namespace OLEDilema
 {
@@ -27,10 +29,15 @@ namespace OLEDilema
             if (size <= 0 || count <= 0 || header + 8 + size > raw.Length) return false;
             byte[] report = new byte[size];
             Buffer.BlockCopy(raw, header + 8, report, 0, size);
+            return ButtonDown(device, report);
+        }
 
-            // DualSense over Bluetooth, extended mode: the buttons are not described in the HID descriptor.
-            if (size == 78 && report[0] == 0x31)
-                return report[9] != 8 || report[10] != 0 || (report[11] & 7) != 0;
+        public static bool ButtonDown(IntPtr device, byte[] report)
+        {
+            int size = report.Length;
+            // DualSense and DualShock 4 over Bluetooth, extended mode: the buttons are not described in the HID descriptor.
+            if (size == 78 && report[0] == 0x31) return report[9] != 8 || report[10] != 0 || (report[11] & 7) != 0;
+            if (size == 78 && report[0] == 0x11) return report[7] != 8 || report[8] != 0 || (report[9] & 3) != 0;
 
             byte[] pre;
             if (!cache.TryGetValue(device, out pre))
@@ -45,6 +52,172 @@ namespace OLEDilema
             ushort[] pressed = new ushort[128];
             uint c = (uint)pressed.Length;
             return HidP_GetUsages(0, 9, 0, pressed, ref c, pre, report, (uint)size) == HIDP_STATUS_SUCCESS && c > 0;
+        }
+    }
+
+    /// <summary>
+    /// Asks the controllers directly whether a button was pressed. Used only while the monitors must stay in standby, because
+    /// Windows does not count this as input, unlike Raw Input. Xbox controllers are read through XInput instead.
+    /// </summary>
+    internal sealed class PadPoller : IDisposable
+    {
+        const int EveryMs = 200, ScanMs = 5000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct RAWINPUTDEVICELIST { public IntPtr Device; public uint Type; }
+
+        [DllImport("user32.dll")]
+        static extern uint GetRawInputDeviceList([Out] RAWINPUTDEVICELIST[] list, ref uint count, uint size);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetRawInputDeviceInfo(IntPtr h, uint cmd, StringBuilder name, ref uint size);
+        [DllImport("user32.dll")]
+        static extern uint GetRawInputDeviceInfo(IntPtr h, uint cmd, int[] info, ref uint size);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint mode, uint flags,
+            IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool ReadFile(IntPtr h, IntPtr buffer, int size, IntPtr read, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetOverlappedResult(IntPtr h, IntPtr overlapped, out int read, bool wait);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateEvent(IntPtr security, bool manual, bool set, string name);
+        [DllImport("kernel32.dll")] static extern bool CancelIoEx(IntPtr h, IntPtr overlapped);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("hid.dll")] static extern bool HidD_SetNumInputBuffers(IntPtr h, uint count);
+
+        /// <summary>A press counts only after the buttons were seen released: some joysticks have switches that stay on.</summary>
+        internal sealed class Press
+        {
+            bool released;
+
+            public bool Next(bool down)
+            {
+                if (!down) { released = true; return false; }
+                bool pressed = released;
+                released = false;
+                return pressed;
+            }
+        }
+
+        sealed class Pad
+        {
+            const int Size = 1024, ErrorIncomplete = 996, ErrorPending = 997;
+            readonly IntPtr device, handle, done, overlapped, buffer;
+            readonly Press press = new Press();
+            bool waiting;
+            public bool Gone;                        // disconnected; if it comes back, the next scan finds it
+
+            public Pad(IntPtr device, IntPtr handle)
+            {
+                this.device = device;
+                this.handle = handle;
+                done = CreateEvent(IntPtr.Zero, true, false, null);
+                NativeOverlapped o = new NativeOverlapped();
+                o.EventHandle = done;
+                overlapped = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeOverlapped)));
+                Marshal.StructureToPtr(o, overlapped, false);
+                buffer = Marshal.AllocHGlobal(Size);
+            }
+
+            // Windows keeps the last two reports for us. The one we were waiting for is older, so we may take up to three.
+            public bool Pressed()
+            {
+                bool pressed = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    if (!waiting && !ReadFile(handle, buffer, Size, IntPtr.Zero, overlapped)
+                        && Marshal.GetLastWin32Error() != ErrorPending) { Gone = true; break; }
+                    waiting = true;
+                    int length;
+                    if (!GetOverlappedResult(handle, overlapped, out length, false))
+                    {
+                        if (Marshal.GetLastWin32Error() == ErrorIncomplete) break;
+                        waiting = false;
+                        Gone = true;
+                        break;
+                    }
+                    waiting = false;
+                    if (length <= 0) continue;
+                    byte[] report = new byte[length];
+                    Marshal.Copy(buffer, report, 0, length);
+                    pressed |= press.Next(PadReader.ButtonDown(device, report));
+                }
+                return pressed;
+            }
+
+            /// <summary>Windows may still write into the buffer, so it is freed only after the read has really ended.</summary>
+            public void Close()
+            {
+                int length;
+                if (waiting)
+                {
+                    CancelIoEx(handle, overlapped);
+                    GetOverlappedResult(handle, overlapped, out length, true);
+                }
+                CloseHandle(handle);
+                CloseHandle(done);
+                Marshal.FreeHGlobal(overlapped);
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        readonly Dictionary<string, Pad> pads = new Dictionary<string, Pad>();
+        uint lastAsk = Native.Now() - EveryMs, lastScan = Native.Now() - ScanMs;
+
+        public int Count { get { return pads.Count; } }
+
+        /// <summary>Never waits: it takes the reports that already arrived.</summary>
+        public bool Pressed()
+        {
+            uint now = Native.Now();
+            if (now - lastAsk < EveryMs) return false;
+            lastAsk = now;
+            if (now - lastScan >= ScanMs) { lastScan = now; Scan(); }
+            bool any = false;
+            List<string> gone = null;
+            foreach (KeyValuePair<string, Pad> p in pads)
+            {
+                any |= p.Value.Pressed();
+                if (!p.Value.Gone) continue;
+                if (gone == null) gone = new List<string>();
+                gone.Add(p.Key);
+            }
+            if (gone != null) foreach (string name in gone) { pads[name].Close(); pads.Remove(name); }
+            return any;
+        }
+
+        void Scan()
+        {
+            uint count = 0, size = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICELIST));
+            GetRawInputDeviceList(null, ref count, size);
+            if (count == 0) return;
+            RAWINPUTDEVICELIST[] list = new RAWINPUTDEVICELIST[count];
+            uint found = GetRawInputDeviceList(list, ref count, size);
+            if (found == uint.MaxValue) return;
+            for (int i = 0; i < found; i++)
+            {
+                if (list[i].Type != 2) continue;
+                int[] info = new int[8];
+                uint n = 32;
+                info[0] = 32;
+                if (GetRawInputDeviceInfo(list[i].Device, 0x2000000b, info, ref n) == uint.MaxValue) continue;
+                if (info[5] != 0x00040001 && info[5] != 0x00050001) continue;         // usage and page: joystick, gamepad
+                StringBuilder path = new StringBuilder(512);
+                n = (uint)path.Capacity;
+                if (GetRawInputDeviceInfo(list[i].Device, 0x20000007, path, ref n) == uint.MaxValue) continue;
+                string name = path.ToString();
+                if (name.IndexOf("IG_", StringComparison.OrdinalIgnoreCase) >= 0 || pads.ContainsKey(name)) continue;
+                IntPtr h = CreateFile(name, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+                if (h == new IntPtr(-1)) continue;
+                HidD_SetNumInputBuffers(h, 2);
+                pads.Add(name, new Pad(list[i].Device, h));
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (Pad p in pads.Values) p.Close();
+            pads.Clear();
         }
     }
 }
