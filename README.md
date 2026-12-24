@@ -10,14 +10,16 @@ good. OLEDGuard blacks out the monitors you choose anyway, and leaves the others
 ## What it does
 
 1. **Dims, then goes black** after 5 minutes without input (10 for a full-screen movie or game). On an OLED, black means
-   the pixels are off.
-2. **Also when you only work on another monitor**: 5 minutes without a click, scroll or key on the protected one.
+   the pixels are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
+2. **Also when you only work on another monitor**: 5 minutes without a click, scroll or key on the protected one. Only
+   moving the mouse does not count as using it, even if it is your only monitor.
 3. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
-   chance to run its own maintenance (pixel refresh).
-4. **While the PC is locked**, asks for standby; if something wakes the screens right away, lowers the brightness until you
-   unlock.
+   chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
+   to "Always on top", standby comes after 10 seconds.
+4. **While the PC is locked**, asks all monitors for standby; if something wakes them right away, lowers the brightness of
+   the protected ones until you unlock.
 
-All times can be changed.
+All of these times can be changed in the settings, except the 10 seconds before the early standby.
 
 ## Waking the monitor
 
@@ -25,10 +27,10 @@ All times can be changed.
 |---|---|
 | Double-click on the black screen | Always |
 | Single click on it | Optional, off by default |
+| Clear mouse movement over it, not a small bump | Optional, off by default |
 | A key, when the active window is on it | Always |
 | Shift, Ctrl or Alt alone, right after moving the mouse onto it | Always |
 | Controller button | On by default |
-| Mouse movement over it | Optional, off by default |
 | Typing or moving the mouse on another monitor | Never |
 
 If every monitor is protected, any key wakes them all.
@@ -42,7 +44,10 @@ Requires Windows 10 or 11 (64-bit). There is nothing else to install.
 3. Right-click the moon icon near the clock, open **Settings…**, check which monitors are protected and turn on
    **Start with Windows**.
 
-Double-click the tray icon to black out the monitor right away. The right-click menu also has a pause.
+Double-click the tray icon to black out the monitor right away. The right-click menu also has a pause; "Until I resume" ends
+by itself after 4 hours without activity.
+
+**Update:** choose **Exit OLEDGuard** from the menu, replace `OLEDGuard.exe` and start it again. Your settings are kept.
 
 **Uninstall:** turn off **Start with Windows**, choose **Exit OLEDGuard** from the menu, then delete the folder and the
 desktop shortcut, if you made one.
