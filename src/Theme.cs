@@ -87,6 +87,11 @@ namespace OLEDGuard
             Dwm(h, 35, ColorTranslator.ToWin32(Back));      // same color as the window
         }
 
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr h, string app, string ids);
+
+        public static void DarkScroll(IntPtr h) { SetWindowTheme(h, "DarkMode_Explorer", null); }
+
         public static void StyleMenu(ToolStripDropDown menu)
         {
             menu.Renderer = new MenuRenderer();
@@ -208,7 +213,13 @@ namespace OLEDGuard
             box.Leave += delegate { Commit(); };
             box.GotFocus += delegate { Invalidate(); box.SelectAll(); };
             box.LostFocus += delegate { Invalidate(); };
-            box.MouseWheel += delegate(object s, MouseEventArgs e) { Step(Math.Sign(e.Delta)); };
+            box.MouseWheel += delegate(object s, MouseEventArgs e)
+            {
+                // Otherwise the wheel scrolls the window, and must not change the numbers it passes over.
+                if (!box.Focused || !ClientRectangle.Contains(PointToClient(Cursor.Position))) return;
+                Step(Math.Sign(e.Delta));
+                ((HandledMouseEventArgs)e).Handled = true;
+            };
             box.KeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter)

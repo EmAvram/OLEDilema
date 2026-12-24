@@ -23,6 +23,8 @@ namespace OLEDGuard
         const int WatchTick = 2000, FadeTick = 40, BlackTick = 1000;
         const int ClickGraceMs = 400;  // clicks only reach us on the black screen, so a shorter wait is enough
         const int GraceMs = 1000;      // after "Black out now", ignore the click/key that gave the command
+        const int MoveGraceMs = 3000;  // the hand still leaves the mouse after that click
+        const int ClearMove = 150;     // mouse steps within a second, a few millimetres: more than a bump
 
         Settings cfg;
         readonly NotifyIcon tray = new NotifyIcon();
@@ -58,6 +60,7 @@ namespace OLEDGuard
         uint lockStandbyAt;           // when we requested standby; 0 = not requested, or someone woke them
         bool dimRequested, quitting;
         bool coverAll;            // black on all monitors, not only the protected ones
+        bool allProtected;        // when it went black, there was no unprotected monitor to work on
         SettingsForm settingsForm;
         readonly uint[] padPacket = new uint[4];
         readonly bool[] padPresent = new bool[4];
@@ -215,6 +218,12 @@ namespace OLEDGuard
             return Native.GetCursorPos(out p) && OnOled(new Rectangle(p.X, p.Y, 1, 1));
         }
 
+        bool CursorOnBlack()
+        {
+            Native.POINT p;
+            return Native.GetCursorPos(out p) && overlays.Exists(delegate(Overlay o) { return o.Bounds.Contains(p.X, p.Y); });
+        }
+
         bool FocusOnOled()
         {
             IntPtr h = Native.GetForegroundWindow();
@@ -225,9 +234,10 @@ namespace OLEDGuard
 
         /// <summary>
         /// A key wakes the screen you type on: a protected monitor stays black while you work on another, however it went black.
-        /// If all are protected, any key wakes them, otherwise you would type without seeing anything.
+        /// If all are protected, any key wakes them, otherwise you would type without seeing anything. That is remembered from
+        /// the moment it went black, because some monitors disappear from Windows while in standby.
         /// </summary>
-        bool KeyIsForOled() { return FocusOnOled() || Targets().Count >= Screen.AllScreens.Length; }
+        bool KeyIsForOled() { return FocusOnOled() || allProtected || Targets().Count >= Screen.AllScreens.Length; }
 
         bool MouseJustOnOled() { return Native.Diff(Native.Now(), lastOledMouse) < 5000 && CursorOnOled(); }
 
@@ -445,6 +455,7 @@ namespace OLEDGuard
             state = State.Black;
             stateStart = Native.Now();
             standbySent = false;
+            allProtected = Targets().Count >= Screen.AllScreens.Length;
             SetPace(200, InputReader.Fast);      // more often in the first second, for open Windows panels
             tray.Text = "OLEDGuard - " + BlackText();
             Log.Write("Black (" + reason + ")");
@@ -554,6 +565,17 @@ namespace OLEDGuard
                 lastOledMouse = now;
                 if (button) lastOledUse = now;     // movement does not count: the cursor often crosses the middle screen
             }
+            if (cfg.MouseMoveWakes && moveSum >= ClearMove) OnClearMove(now);
+        }
+
+        /// <summary>Optional: movement over a black or dimming screen wakes it, like a click.</summary>
+        void OnClearMove(uint now)
+        {
+            // If the only monitor disappeared from Windows while in standby, there is no "over it" to check.
+            bool onIt = CursorOnOled() || (allProtected && Targets().Count == 0);
+            if (state == State.Fading && onIt) lastOledUse = now;
+            else if (onIt) WakeByUser("mouse movement", MoveGraceMs);
+            else if (CursorOnBlack()) UncoverOthers("mouse movement", MoveGraceMs);
         }
 
         void WakeByUser(string reason, int grace = GraceMs)

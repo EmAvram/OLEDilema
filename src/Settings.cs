@@ -18,6 +18,7 @@ namespace OLEDGuard
         public double StandbyMinutes = 15;      // 0 = immediately
         public bool GamepadIsActivity = true;
         public bool MouseClickWakes = false;
+        public bool MouseMoveWakes = false;     // clear movement over the black screen
         public bool LogEnabled = false;
         public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
         public List<string> Monitors = new List<string>();   // EDID IDs, e.g. DELA2DE
@@ -49,6 +50,7 @@ namespace OLEDGuard
                     case "StandbyMinutes": if (num) s.StandbyMinutes = d; break;
                     case "GamepadIsActivity": s.GamepadIsActivity = v == "1"; break;
                     case "MouseClickWakes": s.MouseClickWakes = v == "1"; break;
+                    case "MouseMoveWakes": s.MouseMoveWakes = v == "1"; break;
                     case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
                     case "LogEnabled": s.LogEnabled = v == "1"; break;
                     case "Brightness":
@@ -91,6 +93,7 @@ namespace OLEDGuard
                 "StandbyMinutes=" + StandbyMinutes.ToString(ci),
                 "GamepadIsActivity=" + (GamepadIsActivity ? "1" : "0"),
                 "MouseClickWakes=" + (MouseClickWakes ? "1" : "0"),
+                "MouseMoveWakes=" + (MouseMoveWakes ? "1" : "0"),
                 "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
                 "LogEnabled=" + (LogEnabled ? "1" : "0"),
                 "Monitors=" + string.Join(",", Monitors.ToArray())

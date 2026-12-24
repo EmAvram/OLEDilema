@@ -28,7 +28,8 @@ All times can be changed.
 | A key, when the active window is on it | Always |
 | Shift, Ctrl or Alt alone, right after moving the mouse onto it | Always |
 | Controller button | On by default |
-| Mouse movement, or typing on another monitor | Never |
+| Mouse movement over it | Optional, off by default |
+| Typing or moving the mouse on another monitor | Never |
 
 If every monitor is protected, any key wakes them all.
 

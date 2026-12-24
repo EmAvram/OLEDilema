@@ -19,7 +19,7 @@ namespace OLEDGuard
         readonly List<Toggle> monitorToggles = new List<Toggle>();
         readonly NumberBox idle, full, unused, fade, standby;
         readonly Button desktop;
-        readonly Toggle unusedOn, standbyOn, pad, click, startup, dim;
+        readonly Toggle unusedOn, standbyOn, pad, click, move, startup, dim;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
@@ -68,7 +68,9 @@ namespace OLEDGuard
             Section("When it wakes");
             Row("On a key, when you work on it", "In a window on it, or Shift with the mouse on it", null, null);
             click = new Toggle("On a click on the black screen", cfg.MouseClickWakes);
-            Row("On a click on the black screen", "A double-click always wakes it; mouse movement never does", click, null);
+            Row("On a click on the black screen", "A double-click always wakes it", click, null);
+            move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
+            Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
             pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
             Row("On controller buttons", "They also count as activity while you play", pad, null);
 
@@ -97,7 +99,7 @@ namespace OLEDGuard
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { unusedOn, standbyOn, click, pad, dim }) t.CheckedChanged += delegate { Apply(); };
+            foreach (Toggle t in new[] { unusedOn, standbyOn, click, move, pad, dim }) t.CheckedChanged += delegate { Apply(); };
             foreach (NumberBox n in new[] { idle, full, unused, fade, standby }) n.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
             RefreshSystem();
@@ -111,6 +113,23 @@ namespace OLEDGuard
         {
             base.OnHandleCreated(e);
             Theme.DarkTitle(Handle);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitTo(Screen.FromControl(this).WorkingArea);
+        }
+
+        /// <summary>On a small or strongly scaled screen the window does not fit, so it scrolls.</summary>
+        void FitTo(Rectangle area)
+        {
+            if (Height <= area.Height) return;
+            AutoScroll = true;
+            Theme.DarkScroll(Handle);
+            SetBounds(Left, area.Top, Width + SystemInformation.VerticalScrollBarWidth, area.Height);
+            if (monitorToggles.Count > 0) ActiveControl = monitorToggles[0];     // the focus on Close would scroll to the end
+            AutoScrollPosition = Point.Empty;
         }
 
         /// <summary>A number typed but not confirmed yet is applied even if the window is closed right away.</summary>
@@ -253,6 +272,7 @@ namespace OLEDGuard
             standbyOn.Checked = d.Standby;
             standby.Value = (decimal)d.StandbyMinutes;
             click.Checked = d.MouseClickWakes;
+            move.Checked = d.MouseMoveWakes;
             pad.Checked = d.GamepadIsActivity;
             dim.Checked = d.DimWhenLocked;
             loading = false;
@@ -278,6 +298,7 @@ namespace OLEDGuard
             cfg.StandbyMinutes = (double)standby.Value;
             cfg.GamepadIsActivity = pad.Checked;
             cfg.MouseClickWakes = click.Checked;
+            cfg.MouseMoveWakes = move.Checked;
             cfg.DimWhenLocked = dim.Checked;
             cfg.Save();
             loading = false;
