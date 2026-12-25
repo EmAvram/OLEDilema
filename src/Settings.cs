@@ -25,6 +25,7 @@ namespace OLEDilema
         public bool LogEnabled = false;
         public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
         public bool WearMap = false;            // adds up the light shown by each area of the protected monitors
+        public bool DarkTitles = false;         // dark title bars for old programs, in Windows dark mode
         public List<string> Monitors = new List<string>();   // EDID IDs, e.g. DELA2DE
 
         // Settings and log live next to the program.
@@ -59,6 +60,7 @@ namespace OLEDilema
                     case "MouseMoveWakes": s.MouseMoveWakes = v == "1"; break;
                     case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
                     case "WearMap": s.WearMap = v == "1"; break;
+                    case "DarkTitles": s.DarkTitles = v == "1"; break;
                     case "LogEnabled": s.LogEnabled = v == "1"; break;
                     case "Brightness":
                         foreach (string one in v.Split(','))
@@ -105,6 +107,7 @@ namespace OLEDilema
                 "MouseMoveWakes=" + (MouseMoveWakes ? "1" : "0"),
                 "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
                 "WearMap=" + (WearMap ? "1" : "0"),
+                "DarkTitles=" + (DarkTitles ? "1" : "0"),
                 "LogEnabled=" + (LogEnabled ? "1" : "0"),
                 "Monitors=" + string.Join(",", Monitors.ToArray())
             };

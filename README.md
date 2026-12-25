@@ -60,6 +60,15 @@ uses no processor time.
 It is an estimate, not a measurement of the panel: it starts from zero, and HDR, protected movies and some full-screen games
 may be read wrongly.
 
+## Dark title bars for old programs (optional)
+
+Off by default. Old programs keep a white title bar even when Windows is in dark mode. With **Dark title bars for old
+programs** on, it becomes dark too, which also means less bright, static light on an OLED. Only the title bar changes: menus
+and toolbars belong to the program.
+
+A window turns dark when it becomes active. After you exit OLEDilema, the windows already changed stay dark until they are
+closed, and new ones are light. Turning the option off undoes it. Programs run as administrator may stay light.
+
 ## Install
 
 Requires Windows 10 or 11 (64-bit). There is nothing else to install.
@@ -83,7 +92,8 @@ desktop shortcut, if you made one.
   black. Only OLEDilema can end this standby; if a monitor ever stays off, press its power button.
 - **Two monitors of the same model** are protected together and only go black: standby and brightness commands cannot tell
   them apart.
-- **Controllers** can undo the standby on the lock screen. Unplug yours if you leave the PC locked for long.
+- **Controllers** can undo the standby if another program listens to them all the time. If the monitors keep waking, unplug
+  the controller.
 - **Games in exclusive full-screen mode** have not been tested.
 - **Tested on one PC** (Windows 11, Alienware AW3426DW). Reports from other monitors are welcome.
 - No admin rights, no keyboard hooks, no network access. It only checks that a key was pressed and never stores
@@ -104,6 +114,7 @@ folder. Settings are kept in `settings.ini`, next to the program.
 | `InputReader.cs`, `PadReader.cs` | Keyboard and mouse activity (Raw Input), controller buttons (HID) |
 | `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
 | `WearMap.cs` | The optional map of the most used areas |
+| `DarkTitles.cs` | The optional dark title bars |
 | `Shortcut.cs` | The key combination for all monitors, and its field in the settings |
 | `MonitorControl.cs` | Standby and brightness (DDC/CI, Windows HDR) |
 | `Monitors.cs`, `Native.cs` | Monitor list, Windows API calls |

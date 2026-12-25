@@ -22,7 +22,7 @@ namespace OLEDilema
         readonly NumberBox idle, full, half, unused, fade, standby;
         readonly ShortcutBox shortcut;
         readonly Button desktop;
-        readonly Toggle halfOn, unusedOn, standbyOn, pad, move, startup, shortcutOn, dim, wear;
+        readonly Toggle halfOn, unusedOn, standbyOn, pad, move, startup, shortcutOn, dim, wear, titles;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
@@ -95,6 +95,8 @@ namespace OLEDilema
             map.Height = 28;
             map.Click += delegate { if (ShowWearMap != null) ShowWearMap(); };
             Row("Keep a wear map", "Which areas showed the most light; stays on this PC", wear, map);
+            titles = new Toggle("Dark title bars for old programs", cfg.DarkTitles);
+            Row("Dark title bars for old programs", "Only the title bar, in Windows dark mode", titles, null);
 
             halfOn.CheckedChanged += delegate { half.Enabled = halfOn.Checked; };
             half.Enabled = halfOn.Checked;
@@ -117,7 +119,7 @@ namespace OLEDilema
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, move, pad, shortcutOn, dim, wear }) t.CheckedChanged += delegate { Apply(); };
+            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, move, pad, shortcutOn, dim, wear, titles }) t.CheckedChanged += delegate { Apply(); };
             foreach (NumberBox n in new[] { idle, full, half, unused, fade, standby }) n.ValueChanged += Apply;
             shortcut.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
@@ -231,7 +233,7 @@ namespace OLEDilema
 
         void Row(string title, string detail, Toggle toggle, Control number)
         {
-            const int h = 44;
+            const int h = 42;
             if (rowY > 0)
             {
                 Panel line = new Panel();
@@ -239,9 +241,9 @@ namespace OLEDilema
                 line.SetBounds(14, rowY, CardWidth - 28, 1);
                 card.Controls.Add(line);
             }
-            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 3);
+            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 2);
             card.Controls.Add(t);
-            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 23));
+            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 22));
             int right = CardWidth - 14;
             if (toggle != null)
             {
@@ -310,6 +312,7 @@ namespace OLEDilema
             shortcut.Value = d.Shortcut;
             dim.Checked = d.DimWhenLocked;
             wear.Checked = d.WearMap;
+            titles.Checked = d.DarkTitles;
             loading = false;
             Apply();
         }
@@ -338,6 +341,7 @@ namespace OLEDilema
             cfg.MouseMoveWakes = move.Checked;
             cfg.DimWhenLocked = dim.Checked;
             cfg.WearMap = wear.Checked;
+            cfg.DarkTitles = titles.Checked;
             bool saved = cfg.TrySave();
             loading = false;
             if (Changed != null) Changed();

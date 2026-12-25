@@ -33,6 +33,7 @@ namespace OLEDilema
         readonly Timer timer = new Timer();
         readonly UnusedDimmer dimmer = new UnusedDimmer();
         WearMap wear;             // null while the option is off
+        DarkTitles darkTitles;    // null while off
         Icon iconOn, iconPaused;
         bool iconsLight;
         readonly List<Overlay> overlays = new List<Overlay>();
@@ -151,6 +152,7 @@ namespace OLEDilema
             if (Native.SessionLocked()) StartLocked();
             MonitorControl.Init(cfg);
             SwitchWearMap();
+            SwitchDarkTitles();
             SetShortcut();
 
             timer.Tick += delegate { Tick(); };
@@ -745,6 +747,7 @@ namespace OLEDilema
         {
             bool light = Theme.TaskbarIsLight();
             if (light != iconsLight) MakeIcons(light);
+            SwitchDarkTitles();
         }
 
         void MakeIcons(bool light)
@@ -891,7 +894,7 @@ namespace OLEDilema
             {
                 settingsForm = new SettingsForm(cfg);
                 settingsForm.FormClosed += delegate { Log.Write("Settings: " + cfg); settingsForm.Dispose(); settingsForm = null; trimPending = true; };
-                settingsForm.Changed += delegate { targets = null; SwitchWearMap(); SetShortcut(); Touch(); };
+                settingsForm.Changed += delegate { targets = null; SwitchWearMap(); SwitchDarkTitles(); SetShortcut(); Touch(); };
                 settingsForm.CapturingShortcut += delegate(bool on) { if (on) Shortcut.Set(Handle, Keys.None); else SetShortcut(); };
                 settingsForm.ShowWearMap += ShowWearMap;
                 settingsForm.Show();
@@ -907,6 +910,15 @@ namespace OLEDilema
             else { wear.Save(); wear = null; }
             targets = null;
             Log.Write("Wear map " + (cfg.WearMap ? "on" : "off"));
+        }
+
+        void SwitchDarkTitles()
+        {
+            bool on = DarkTitles.Wanted(cfg.DarkTitles);
+            if (on == (darkTitles != null)) return;
+            if (on) darkTitles = new DarkTitles();
+            else { darkTitles.Dispose(); darkTitles = null; DarkTitles.Restore(); }
+            Log.Write("Dark title bars " + (on ? "on" : "off"));
         }
 
         /// <summary>Also works with the option off, for what was collected before.</summary>
@@ -960,6 +972,7 @@ namespace OLEDilema
             if (wear != null) wear.Save();
             MonitorControl.RestoreNow(4000);
             input.Stop();
+            if (darkTitles != null) darkTitles.Dispose();
             Shortcut.Set(Handle, Keys.None);
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.SessionSwitch -= OnSession;
