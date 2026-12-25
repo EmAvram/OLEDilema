@@ -49,17 +49,18 @@ namespace OLEDilema
 
         public DarkTitles()
         {
+            // The window may still be hidden: some dialogs become active before they are shown, and no other event follows.
             onActive = delegate(IntPtr from, uint what, IntPtr h, int idObject, int idChild, uint thread, uint time) { Darken(h); };
             hook = SetWinEventHook(3, 3, IntPtr.Zero, onActive, 0, 0, 2);     // EVENT_SYSTEM_FOREGROUND; out of context, not our own windows
             if (hook == IntPtr.Zero) Log.Write("Dark title bars: Windows refused");
-            EnumWindows(delegate(IntPtr h, IntPtr unused) { Darken(h); return true; }, IntPtr.Zero);
+            EnumWindows(delegate(IntPtr h, IntPtr unused) { if (IsWindowVisible(h)) Darken(h); return true; }, IntPtr.Zero);
         }
 
         static void Darken(IntPtr h)
         {
             int dark;
             uint process;
-            if (!IsWindowVisible(h) || (Native.GetWindowLong(h, -16) & 0xC00000) != 0xC00000) return;      // no title bar
+            if ((Native.GetWindowLong(h, -16) & 0xC00000) != 0xC00000) return;      // no title bar
             if (DwmGetWindowAttribute(h, DarkMode, out dark, 4) != 0 || dark != 0) return;
             if (GetProp(h, Mark) != IntPtr.Zero) return;                      // the program made it light again: its choice
             GetWindowThreadProcessId(h, out process);
