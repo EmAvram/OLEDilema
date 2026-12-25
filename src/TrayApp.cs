@@ -466,7 +466,7 @@ namespace OLEDilema
         {
             int waited = Native.Diff(now, stateStart);
             if (Native.AnyKeyDown() && waited < 10000) return;       // not forever, in case Windows believes a key is stuck
-            if (Native.DismissShellPanel()) return;                  // only without held keys: Ctrl+Shift+Esc opens Task Manager
+            if (waited < 10000 && Native.DismissShellPanel()) return;    // only without held keys: Ctrl+Shift+Esc opens Task Manager
             if (waited < 1000) return;
             offPending = false;
             stateStart = offAt = now;

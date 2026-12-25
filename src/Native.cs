@@ -113,7 +113,7 @@ namespace OLEDilema
 
         /// <summary>
         /// Start, Search, Task View etc. live in a layer above "topmost" windows, so they would stay
-        /// lit above the black. If one is open, we close it with Esc.
+        /// lit above the black. If one is open, we close it with Esc. True = check again shortly.
         /// </summary>
         public static bool DismissShellPanel()
         {
@@ -121,12 +121,64 @@ namespace OLEDilema
             {
                 uint band;
                 IntPtr h = GetForegroundWindow();
-                if (h == IntPtr.Zero || !GetWindowBand(h, out band) || band <= 1) return false;
+                if (h == IntPtr.Zero || !GetWindowBand(h, out band) || band <= 1)
+                {
+                    // A click on our tray icon gives the focus to the taskbar and leaves Start open: Esc would not reach it.
+                    IntPtr panel = h == IntPtr.Zero || IsShell(h) ? ShellPanel(System.Windows.Forms.SystemInformation.VirtualScreen) : IntPtr.Zero;
+                    if (panel == IntPtr.Zero || !SetForegroundWindow(panel)) return false;
+                    if (GetForegroundWindow() != panel) return true;
+                }
             }
             catch (EntryPointNotFoundException) { return false; }
             keybd_event(0x1B, 1, 0, UIntPtr.Zero);
             keybd_event(0x1B, 1, 2, UIntPtr.Zero);
             return true;
+        }
+
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+
+        /// <summary>Does the window belong to the same process as the taskbar?</summary>
+        static bool IsShell(IntPtr h)
+        {
+            uint process, shell;
+            GetWindowThreadProcessId(h, out process);
+            GetWindowThreadProcessId(FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null), out shell);
+            return process == shell;
+        }
+
+        /// <summary>Start, Search or a similar open panel in this area; notifications (layer 4) are handled separately.</summary>
+        static IntPtr ShellPanel(Rectangle area)
+        {
+            IntPtr h = IntPtr.Zero;
+            while ((h = FindWindowEx(IntPtr.Zero, h, "Windows.UI.Core.CoreWindow", null)) != IntPtr.Zero)
+            {
+                uint band;
+                if (IsWindowVisible(h) && GetWindowBand(h, out band) && band > 1 && band != 4 && Covers(h, area, 100)) return h;
+            }
+            return IntPtr.Zero;
+        }
+
+        /// <summary>While a panel is open, Windows raises the taskbar above the black too.</summary>
+        static bool TaskbarRaised(Rectangle area)
+        {
+            foreach (string type in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+            {
+                IntPtr h = IntPtr.Zero;
+                uint band;
+                while ((h = FindWindowEx(IntPtr.Zero, h, type, null)) != IntPtr.Zero)
+                    if (GetWindowBand(h, out band) && band > 1 && IsWindowVisible(h) && Covers(h, area, 10)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Is the window really drawn, over at least this many pixels of the area in both directions?</summary>
+        static bool Covers(IntPtr h, Rectangle area, int least)
+        {
+            RECT r;
+            int cloaked;
+            if (!GetWindowRect(h, out r) || DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0 || cloaked != 0) return false;
+            Rectangle seen = Rectangle.Intersect(area, Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+            return seen.Width > least && seen.Height > least;
         }
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -206,18 +258,16 @@ namespace OLEDilema
         {
             try
             {
+                // The list below leaves out the panels of Windows itself.
+                if (ShellPanel(area) != IntPtr.Zero || TaskbarRaised(area)) return true;
                 // The high layers come first, so we stop at the first window of the normal layer.
                 for (IntPtr h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2))
                 {
                     uint band;
-                    int cloaked;
-                    RECT r;
                     if (!GetWindowBand(h, out band)) continue;
                     if (band <= 1) return false;
-                    if (!IsWindowVisible(h) || !GetWindowRect(h, out r) || (GetWindowLong(h, -20) & WS_EX_TRANSPARENT) != 0) continue;
-                    if (DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0 || cloaked != 0) continue;
-                    Rectangle seen = Rectangle.Intersect(area, Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
-                    if (seen.Width > 100 && seen.Height > 100) return true;
+                    if (!IsWindowVisible(h) || (GetWindowLong(h, -20) & WS_EX_TRANSPARENT) != 0) continue;
+                    if (Covers(h, area, 100)) return true;
                 }
             }
             catch (EntryPointNotFoundException) { }
