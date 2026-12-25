@@ -71,8 +71,7 @@ namespace OLEDilema
             standby = new NumberBox("Minutes in black before standby", cfg.StandbyMinutes, 0, 600, "min");
             Row("Then enter standby", "After this long in black; 0 = immediately", standbyOn, standby);
 
-            Section("When it wakes");
-            Row("On a click on it, or a key when you work on it", "In a window on it, or Shift with the mouse on it", null, null);
+            Section("When it wakes", "Always on a click on it, or a key when you work on it");
             move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
             Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
             pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
@@ -213,10 +212,11 @@ namespace OLEDilema
             loading = false;
         }
 
-        void Section(string title)
+        void Section(string title, string note = null)
         {
             Label l = MakeLabel(title, section, Theme.AccentText, Edge, y);
             Controls.Add(l);
+            if (note != null) Controls.Add(MakeLabel(note, small, Theme.Muted, l.Right + 8, y + 2));
             y += 26;
             card = new Panel();
             card.BackColor = Theme.Card;
@@ -256,14 +256,6 @@ namespace OLEDilema
             {
                 number.Location = new Point(right - number.Width, rowY + (h - number.Height) / 2 + 1);
                 card.Controls.Add(number);
-            }
-            if (toggle == null && number == null)
-            {
-                Label always = MakeLabel("always", Font, Theme.Muted, 0, 0);
-                always.AutoSize = false;
-                always.TextAlign = ContentAlignment.MiddleRight;
-                always.SetBounds(right - 100, rowY + 2, 104, h - 3);
-                card.Controls.Add(always);
             }
             rowY += h;
             card.Height = rowY + 1;
