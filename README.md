@@ -9,13 +9,15 @@ good. OLEDilema blacks out the monitors you choose anyway, and leaves the others
 
 ## What it does
 
-1. **Dims, then goes black** after 5 minutes without input (10 for a full-screen movie or game). On an OLED, black means
-   the pixels are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
-2. **Dims to half brightness after 1 minute** while you work on another monitor, without a full-screen movie or game on it.
+1. **Dims, then goes black** after 5 minutes without input (10 during a movie or game). On an OLED, black means the pixels
+   are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
+2. **Dims to half brightness after 1 minute** while you work on another monitor (5 minutes if a video or game plays on it in a
+   window, never if it is full screen).
    It comes back when you use it or rest the mouse on it for half a second. This is a see-through dark window; the monitor's
    own brightness setting is not touched.
-3. **Goes black when you only work on another monitor**: 5 minutes without a click, scroll, key or controller button on the
-   protected one. Only moving the mouse does not count as using it, even if it is your only monitor.
+3. **Goes black when you only work on another monitor**: 5 minutes (10 during a movie or game) without a click, scroll, key
+   or controller button on the protected one. Only moving the mouse does not count as using it, even if it is your only
+   monitor.
 4. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
    chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
    to "Always on top", standby comes after 10 seconds.
@@ -94,10 +96,13 @@ desktop shortcut, if you made one.
   them apart.
 - **Controllers** can undo the standby if another program listens to them all the time. If the monitors keep waking, unplug
   the controller.
+- **A video or game in a window** is noticed if it has sound, keeps the screen on (as video players do) and covers at least
+  about a tenth of the monitor. A muted video, or a game that does not ask to keep the screen on, gets the normal times.
 - **Games in exclusive full-screen mode** have not been tested.
 - **Tested on one PC** (Windows 11, Alienware AW3426DW). Reports from other monitors are welcome.
 - No admin rights, no keyboard hooks, no network access. It only checks that a key was pressed and never stores
-  which one. It reads the picture on the screen only while the wear map is on.
+  which one. It reads the picture on the screen only while the wear map is on, and never records sound: it only
+  checks which programs are playing some.
 
 ## Build
 
@@ -113,6 +118,7 @@ folder. Settings are kept in `settings.ini`, next to the program.
 | `TrayApp.cs` | The main logic: when to dim, go black and wake; tray menu; locked PC |
 | `InputReader.cs`, `PadReader.cs` | Keyboard and mouse activity (Raw Input), controller buttons (HID) |
 | `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
+| `VideoWatch.cs` | Notices a video or a game playing in a window |
 | `WearMap.cs` | The optional map of the most used areas |
 | `DarkTitles.cs` | The optional dark title bars |
 | `Shortcut.cs` | The key combination for all monitors, and its field in the settings |

@@ -57,8 +57,8 @@ namespace OLEDilema
             Section("When it dims and goes black");
             idle = new NumberBox("When the PC is idle", cfg.IdleMinutes, 0.5m, 240, "min");
             Row("When the PC is idle", "No keys, mouse or controller", null, idle);
-            full = new NumberBox("Full-screen movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
-            Row("During a full-screen movie or game", "Also with no keys, mouse or controller", null, full);
+            full = new NumberBox("During a movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
+            Row("During a movie or game", "Full screen, or in a large window with sound", null, full);
             halfOn = new Toggle("Dim while you use another monitor", cfg.DimMinutes > 0);
             half = new NumberBox("Minutes before dimming", cfg.DimMinutes > 0 ? cfg.DimMinutes : new Settings().DimMinutes, 0.5m, 240, "min");
             Row("Dim while you use another monitor", "Half brightness, until you use it or rest the mouse on it", halfOn, half);

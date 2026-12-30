@@ -27,8 +27,11 @@ namespace OLEDilema
         readonly Timer fade = new Timer(), rest = new Timer();
         Item under;                      // the monitor where the mouse may be resting
 
-        public UnusedDimmer()
+        readonly VideoWatch video;
+
+        public UnusedDimmer(VideoWatch videoWatch)
         {
+            video = videoWatch;
             fade.Interval = 40;          // both timers run only for a moment, never while just watching
             fade.Tick += delegate { FadeStep(); };
             rest.Interval = RestMs;
@@ -60,11 +63,12 @@ namespace OLEDilema
             rest.Stop();
         }
 
+        /// <param name="videoMinutes">Instead of "minutes" while a video or a game plays on it in a window.</param>
         /// <param name="focus">
         /// The monitor of the active window: it counts as used even if you only read there. Empty if there is none, and then
         /// only clicks and clear mouse movement count; a mouse left still on a monitor does not keep it lit.
         /// </param>
-        public void Tick(uint now, double minutes, Rectangle focus)
+        public void Tick(uint now, double minutes, double videoMinutes, Rectangle focus)
         {
             bool alone = Screen.AllScreens.Length < 2;
             foreach (Item i in items)
@@ -73,6 +77,8 @@ namespace OLEDilema
                 if (!inUse && i.Cover == null && Native.Diff(now, i.LastUse) < minutes * 60000) continue;
                 // A movie or a game on it is being watched, even if you work elsewhere meanwhile.
                 if (inUse || Native.IsFullscreenOn(i.Bounds)) Use(i, now);
+                // In a window, the rest of the picture stands still, so it only dims later. The time already passed counts.
+                else if (Native.Diff(now, i.LastUse) < videoMinutes * 60000 && video.PlayingOn(i.Bounds)) Undim(i);
                 else if (i.Cover == null) Dim(i, now);
                 else i.Cover.Place();
             }
@@ -109,6 +115,11 @@ namespace OLEDilema
         static void Use(Item i, uint now)
         {
             i.LastUse = now;
+            Undim(i);
+        }
+
+        static void Undim(Item i)
+        {
             if (i.Cover == null) return;
             Overlay o = i.Cover;
             i.Cover = null;

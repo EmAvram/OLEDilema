@@ -31,7 +31,8 @@ namespace OLEDilema
         Settings cfg;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Timer timer = new Timer();
-        readonly UnusedDimmer dimmer = new UnusedDimmer();
+        readonly VideoWatch video = new VideoWatch();
+        readonly UnusedDimmer dimmer;
         WearMap wear;             // null while the option is off
         DarkTitles darkTitles;    // null while off
         Icon iconOn, iconPaused;
@@ -82,6 +83,7 @@ namespace OLEDilema
             // Never shown. ShowInTaskbar must stay on: otherwise it gets a hidden owner window, and a request to close that one
             // would destroy this window without us knowing.
             Text = HostTitle;
+            dimmer = new UnusedDimmer(video);
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
@@ -227,7 +229,17 @@ namespace OLEDilema
             return Targets().Exists(delegate(MonitorInfo m) { return Native.IsFullscreenOn(m.Bounds); });
         }
 
-        double LimitMinutes() { return FullscreenOnOled() ? cfg.FullscreenMinutes : cfg.IdleMinutes; }
+        /// <summary>Full screen or in a window.</summary>
+        bool VideoOnOled()
+        {
+            return FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingOn(m.Bounds); });
+        }
+
+        double LimitMinutes()
+        {
+            bool longer = FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingNow(m.Bounds); });
+            return longer ? cfg.FullscreenMinutes : cfg.IdleMinutes;
+        }
 
         void Touch() { lastActivity = lastOledUse = Native.Now(); }
 
@@ -332,7 +344,7 @@ namespace OLEDilema
                 UpdateIcon();
                 string tip = "OLEDilema - " + (paused ? PauseText() : "active");
                 if (tray.Text != tip) tray.Text = tip;
-                if (trimPending || now - lastTrim > TrimMs)
+                if (trimPending || video.JustLoaded || now - lastTrim > TrimMs)
                 {
                     trimPending = false;
                     lastTrim = now;
@@ -342,13 +354,13 @@ namespace OLEDilema
                 if (wear != null && !locked && displayOn) { Targets(); wear.Tick(now); }
                 if (paused || locked) { dimmer.Clear(); return; }
                 Targets();
-                if (cfg.DimMinutes > 0) dimmer.Tick(now, cfg.DimMinutes, ActiveWindowArea());
+                if (cfg.DimMinutes > 0) dimmer.Tick(now, cfg.DimMinutes, cfg.FullscreenMinutes / 2, ActiveWindowArea());
                 input.Period = dimmer.Active ? InputReader.Medium : InputReader.Slow;     // a click must light it at once
-                // "Is something full screen?" is only checked once the shortest interval has already passed.
+                // "Is a movie or a game on it?" is only checked once the shortest interval has already passed.
                 bool idleDue = IdleMs() >= FadeStart(Math.Min(cfg.IdleMinutes, cfg.FullscreenMinutes));
                 bool unusedDue = cfg.UnusedMinutes > 0 && Native.Diff(now, lastOledUse) >= FadeStart(cfg.UnusedMinutes);
                 if (!idleDue && !unusedDue) return;
-                bool full = FullscreenOnOled();
+                bool full = VideoOnOled();
                 if (IdleMs() >= FadeStart(full ? cfg.FullscreenMinutes : cfg.IdleMinutes)) StartFade(false);
                 // A movie on the OLED while you work elsewhere gets at least the movie time.
                 else if (unusedDue && (!full || Native.Diff(now, lastOledUse) >= FadeStart(cfg.FullscreenMinutes)))
