@@ -12,9 +12,10 @@ namespace OLEDilema
     internal class Settings
     {
         public double IdleMinutes = 5;          // desktop / ordinary applications
-        public double FullscreenMinutes = 10;   // full-screen movie or game
+        public double FullscreenMinutes = 10;   // movie or game
+        public double MovieMinutes = 0;         // full-screen movie while it plays with sound; 0 = no difference
         public double UnusedMinutes = 5;       // working only on other monitors; 0 = disabled
-        public double DimMinutes = 1;           // half brightness while you use another monitor; 0 = disabled
+        public double DimMinutes = 1;           // lower brightness while you use another monitor; 0 = disabled
         public int FadeSeconds = 10;            // warning: dims gradually
         public bool Standby = true;             // after this many minutes in black, the protected monitor enters standby
         public double StandbyMinutes = 15;      // 0 = immediately
@@ -23,10 +24,13 @@ namespace OLEDilema
         public Keys Shortcut = OLEDilema.Shortcut.Default;
         public bool MouseMoveWakes = false;     // clear movement over the black screen
         public bool LogEnabled = false;
+        public bool DimOthers = false;          // the unprotected monitors too, while a movie or a game fills a protected one
         public bool DimWhenLocked = true;       // lowest brightness on the lock screen, if standby does not hold
         public bool WearMap = false;            // adds up the light shown by each area of the protected monitors
         public bool DarkTitles = false;         // dark title bars for old programs, in Windows dark mode
         public List<string> Monitors = new List<string>();   // EDID IDs, e.g. DELA2DE
+        /// <summary>Missing monitors we already told about, with the monitors connected then: "DELA2DE>DELA25F,GSM5B7F".</summary>
+        public readonly List<string> ToldMissing = new List<string>();
 
         // Settings and log live next to the program.
         public static string DataDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
@@ -49,6 +53,7 @@ namespace OLEDilema
                 {
                     case "IdleMinutes": if (num && d > 0) s.IdleMinutes = d; break;
                     case "FullscreenMinutes": if (num && d > 0) s.FullscreenMinutes = d; break;
+                    case "MovieMinutes": if (num) s.MovieMinutes = d; break;
                     case "UnusedMinutes": if (num) s.UnusedMinutes = d; break;
                     case "DimMinutes": if (num) s.DimMinutes = d; break;
                     case "FadeSeconds": if (num) s.FadeSeconds = (int)Math.Min(d, 60); break;
@@ -58,10 +63,12 @@ namespace OLEDilema
                     case "ShortcutOn": s.ShortcutOn = v != "0"; break;
                     case "Shortcut": s.Shortcut = OLEDilema.Shortcut.Parse(v); break;
                     case "MouseMoveWakes": s.MouseMoveWakes = v == "1"; break;
+                    case "DimOthers": s.DimOthers = v == "1"; break;
                     case "DimWhenLocked": s.DimWhenLocked = v != "0"; break;
                     case "WearMap": s.WearMap = v == "1"; break;
                     case "DarkTitles": s.DarkTitles = v == "1"; break;
                     case "LogEnabled": s.LogEnabled = v == "1"; break;
+                    case "Missing": s.ToldMissing.AddRange(v.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)); break;
                     case "Brightness":
                         foreach (string one in v.Split(','))
                         {
@@ -96,6 +103,7 @@ namespace OLEDilema
             List<string> lines = new List<string> {
                 "IdleMinutes=" + IdleMinutes.ToString(ci),
                 "FullscreenMinutes=" + FullscreenMinutes.ToString(ci),
+                "MovieMinutes=" + MovieMinutes.ToString(ci),
                 "UnusedMinutes=" + UnusedMinutes.ToString(ci),
                 "DimMinutes=" + DimMinutes.ToString(ci),
                 "FadeSeconds=" + FadeSeconds.ToString(ci),
@@ -105,12 +113,14 @@ namespace OLEDilema
                 "ShortcutOn=" + (ShortcutOn ? "1" : "0"),
                 "Shortcut=" + OLEDilema.Shortcut.ToText(Shortcut),
                 "MouseMoveWakes=" + (MouseMoveWakes ? "1" : "0"),
+                "DimOthers=" + (DimOthers ? "1" : "0"),
                 "DimWhenLocked=" + (DimWhenLocked ? "1" : "0"),
                 "WearMap=" + (WearMap ? "1" : "0"),
                 "DarkTitles=" + (DarkTitles ? "1" : "0"),
                 "LogEnabled=" + (LogEnabled ? "1" : "0"),
                 "Monitors=" + string.Join(",", Monitors.ToArray())
             };
+            if (ToldMissing.Count > 0) lines.Add("Missing=" + string.Join(";", ToldMissing.ToArray()));
             List<string> b = new List<string>();
             foreach (KeyValuePair<string, uint[]> d in dimmed) b.Add(d.Key + ":" + d.Value[0] + ":" + d.Value[1]);
             if (b.Count > 0) lines.Add("Brightness=" + string.Join(",", b.ToArray()));

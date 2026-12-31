@@ -187,6 +187,32 @@ namespace OLEDilema
         }
     }
 
+    /// <summary>The name of a page, underlined while that page is shown. As radio buttons, the arrow keys already work.</summary>
+    internal class Tab : RadioButton
+    {
+        public Tab(string title, Font font)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Text = title;
+            Font = font;
+            AccessibleRole = AccessibleRole.PageTab;
+            AutoSize = false;
+            Size = new Size(TextRenderer.MeasureText(title, font).Width + 20, 34);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent.BackColor);
+            bool hot = ClientRectangle.Contains(PointToClient(Cursor.Position));
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Checked || hot ? Theme.Text : Theme.Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            int line = Math.Max(2, Height / 12);
+            if (Checked) using (SolidBrush b = new SolidBrush(Theme.Accent)) e.Graphics.FillRectangle(b, 0, Height - line, Width, line);
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, ClientRectangle, Theme.Text, Theme.Back);
+        }
+    }
+
     /// <summary>Dark numeric field with a unit ("5 min") and arrows.</summary>
     internal class NumberBox : Control
     {

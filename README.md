@@ -5,19 +5,21 @@ A small Windows tray app that protects OLED monitors from burn-in.
 Windows does not turn the screen off while a movie or a game is running, and a connected controller can keep it on for
 good. OLEDilema blacks out the monitors you choose anyway, and leaves the others alone.
 
-<img src="docs/settings.png" width="420" alt="OLEDilema settings window">
+<img src="docs/settings.png" width="400" alt="OLEDilema settings: General tab"> <img src="docs/settings-dimming.png" width="400" alt="OLEDilema settings: Behavior tab">
 
 ## What it does
 
 1. **Dims, then goes black** after 5 minutes without input (10 during a movie or game). On an OLED, black means the pixels
-   are off. The dimming lasts 10 seconds and is a warning: click or press a key on that monitor to cancel it.
-2. **Dims to half brightness after 1 minute** while you work on another monitor (5 minutes if a video or game plays on it in a
-   window, never if it is full screen).
-   It comes back when you use it or rest the mouse on it for half a second. This is a see-through dark window; the monitor's
-   own brightness setting is not touched.
-3. **Goes black when you only work on another monitor**: 5 minutes (10 during a movie or game) without a click, scroll, key
-   or controller button on the protected one. Only moving the mouse does not count as using it, even if it is your only
-   monitor.
+   are off. The dimming lasts 10 seconds and is a warning: move the mouse, click or press a key on that monitor
+   to cancel it.
+2. **Dims to about 40% of the light after 1 minute** while you work on another monitor (5 minutes if a video
+   or game plays on it in a window, never if it is full screen). It comes back when you use it or rest the mouse on it for
+   half a second. This is a see-through dark window; the monitor's own brightness setting is not touched.
+   Optionally, the other monitors are dimmed too, while a movie or a game fills a protected one and you do not use them. They
+   never go black, and a monitor that plays its own video stays lit. Off by default; it is for comfort and does not protect them.
+3. **Goes black when you only work on another monitor**: 5 minutes (10 during a movie or game) without a click, scroll, key,
+   controller button or clear mouse movement on the protected one. A small bump, or a mouse that only crosses it or lies
+   still on it, does not count.
 4. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
    chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
    to "Always on top", standby comes after 10 seconds.
@@ -94,14 +96,22 @@ desktop shortcut, if you made one.
   black. Only OLEDilema can end this standby; if a monitor ever stays off, press its power button.
 - **Two monitors of the same model** are protected together and only go black: standby and brightness commands cannot tell
   them apart.
+- **If a protected monitor is not found** for a minute, a message above the clock tells you. It stays until you close it, or
+  for ten minutes in which you use the PC. This can happen when you move the monitor to another cable or port, or duplicate the
+  picture on two monitors.
+- **After a crash**, Windows starts OLEDilema again if it had been running for at least a minute.
 - **Controllers** can undo the standby if another program listens to them all the time. If the monitors keep waking, unplug
   the controller.
 - **A video or game in a window** is noticed if it has sound, keeps the screen on (as video players do) and covers at least
   about a tenth of the monitor. A muted video, or a game that does not ask to keep the screen on, gets the normal times.
+- **Watching long movies?** Turn on **Full-screen movie with sound** in the settings: while one plays, the screen goes black after
+  60 minutes instead of 10. Off by default. It does not apply to a paused movie, nor to games that Windows recognises,
+  because their sound goes on in a menu too.
 - **Games in exclusive full-screen mode** have not been tested.
 - **Tested on one PC** (Windows 11, Alienware AW3426DW). Reports from other monitors are welcome.
 - No admin rights, no keyboard hooks, no network access. It only checks that a key was pressed and never stores
-  which one. It reads the picture on the screen only while the wear map is on, and never records sound: it only
+  which one. It reads the picture on the screen only while the wear map is on, or a few thin lines of it about twice
+  a minute to see whether a movie or video is paused; those are only compared and then forgotten. It never records sound: it only
   checks which programs are playing some.
 
 ## Build
@@ -117,13 +127,14 @@ folder. Settings are kept in `settings.ini`, next to the program.
 |---|---|
 | `TrayApp.cs` | The main logic: when to dim, go black and wake; tray menu; locked PC |
 | `InputReader.cs`, `PadReader.cs` | Keyboard and mouse activity (Raw Input), controller buttons (HID) |
-| `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; half brightness while you use another one |
+| `Overlay.cs`, `UnusedDimmer.cs` | The black window over a monitor; the dimming while you use another one |
 | `VideoWatch.cs` | Notices a video or a game playing in a window |
 | `WearMap.cs` | The optional map of the most used areas |
 | `DarkTitles.cs` | The optional dark title bars |
 | `Shortcut.cs` | The key combination for all monitors, and its field in the settings |
 | `MonitorControl.cs` | Standby and brightness (DDC/CI, Windows HDR) |
 | `Monitors.cs`, `Native.cs` | Monitor list, Windows API calls |
+| `Recovery.cs`, `Notice.cs` | Going on after an error; the messages above the clock |
 | `Settings.cs`, `SettingsForm.cs`, `Theme.cs`, `IconArt.cs` | Settings file, startup, log, settings window, look |
 
 ## License

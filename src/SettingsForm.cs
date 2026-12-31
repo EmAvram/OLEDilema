@@ -8,7 +8,7 @@ namespace OLEDilema
 {
     internal class SettingsForm : Form
     {
-        const int Edge = 20, CardWidth = 540;
+        const int Edge = 20, CardWidth = 540, RowHeight = 42;
 
         const string Hint = "Changes apply immediately", NotSaved = "Could not save in this folder",
             TakenText = "Another program uses this shortcut";
@@ -19,14 +19,19 @@ namespace OLEDilema
         readonly Settings cfg;
         readonly List<MonitorInfo> found = MonitorInfo.All();
         readonly List<Toggle> monitorToggles = new List<Toggle>();
-        readonly NumberBox idle, full, half, unused, fade, standby;
+        const double MovieDefault = 60;
+        readonly NumberBox idle, full, movie, half, unused, fade, standby;
         readonly ShortcutBox shortcut;
         readonly Button desktop;
-        readonly Toggle halfOn, unusedOn, standbyOn, pad, move, startup, shortcutOn, dim, wear, titles;
+        readonly Toggle movieOn, halfOn, others, unusedOn, standbyOn, pad, move, startup, shortcutOn, dim, wear, titles;
         readonly Font small = new Font("Segoe UI", 8.5f);
         readonly Font section = new Font("Segoe UI Semibold", 10f);
         readonly Label hint = MakeLabel(Hint, new Font("Segoe UI", 9f), Theme.Muted, 0, 0);
-        int y = 14;          // current position in the window
+        // Two tabs, so the window fits a 1080p screen above the taskbar, even at 150%.
+        readonly List<Tab> tabs = new List<Tab>();
+        readonly List<Panel> pages = new List<Panel>();
+        Panel page;
+        int y;               // current position in the current page
         Panel card;
         int rowY;            // current position in the current card
 
@@ -46,36 +51,19 @@ namespace OLEDilema
             StartPosition = FormStartPosition.CenterScreen;
             Icon = IconArt.Make(32, IconArt.Mode.App, false);
 
+            NewTab("General");
             Section("Protected monitors");
-            foreach (MonitorInfo m in found)
+            // More than four go two on a row, so the window stays as tall with eight monitors as with one.
+            int perRow = found.Count > 4 ? 2 : 1;
+            for (int i = 0; i < found.Count; i++)
             {
+                MonitorInfo m = found[i];
                 Toggle t = new Toggle(m.Name, cfg.Monitors.Contains(m.Id));
                 monitorToggles.Add(t);
-                Row(m.Name, m.Bounds.Width + " × " + m.Bounds.Height + (m.Primary ? ", primary monitor" : ""), t, null);
+                if (i % perRow == 0) NewRow();
+                Cell(m.Name, m.Bounds.Width + " × " + m.Bounds.Height + (m.Primary ? ", primary monitor" : ""), t, null,
+                    i % perRow * CardWidth / perRow, CardWidth / perRow);
             }
-
-            Section("When it dims and goes black");
-            idle = new NumberBox("When the PC is idle", cfg.IdleMinutes, 0.5m, 240, "min");
-            Row("When the PC is idle", "No keys, mouse or controller", null, idle);
-            full = new NumberBox("During a movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
-            Row("During a movie or game", "Full screen, or in a large window with sound", null, full);
-            halfOn = new Toggle("Dim while you use another monitor", cfg.DimMinutes > 0);
-            half = new NumberBox("Minutes before dimming", cfg.DimMinutes > 0 ? cfg.DimMinutes : new Settings().DimMinutes, 0.5m, 240, "min");
-            Row("Dim while you use another monitor", "Half brightness, until you use it or rest the mouse on it", halfOn, half);
-            unusedOn = new Toggle("When you only use another monitor", cfg.UnusedMinutes > 0);
-            unused = new NumberBox("Minutes, other monitor", cfg.UnusedMinutes > 0 ? cfg.UnusedMinutes : new Settings().UnusedMinutes, 0.5m, 240, "min");
-            Row("When you only use another monitor", "No click, scroll or key on the protected one", unusedOn, unused);
-            fade = new NumberBox("Warning", cfg.FadeSeconds, 0, 60, "sec");
-            Row("Warning before going black", "The screen dims gradually; a click or key on it cancels", null, fade);
-            standbyOn = new Toggle("Then enter standby", cfg.Standby);
-            standby = new NumberBox("Minutes in black before standby", cfg.StandbyMinutes, 0, 600, "min");
-            Row("Then enter standby", "After this long in black; 0 = immediately", standbyOn, standby);
-
-            Section("When it wakes", "Always on a click on it, or a key when you work on it");
-            move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
-            Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
-            pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
-            Row("On controller buttons", "When you play on it; also counts as activity", pad, null);
 
             Section("General");
             startup = new Toggle("Start with Windows", Startup.Enabled);
@@ -89,14 +77,45 @@ namespace OLEDilema
             Row("Shortcut: all monitors to standby", "Any key or click wakes them all", shortcutOn, shortcut);
             dim = new Toggle("Lower brightness while the PC is locked", cfg.DimWhenLocked);
             Row("Lower brightness while the PC is locked", "Only if standby does not hold; restored on unlock", dim, null);
+            titles = new Toggle("Dark title bars for old programs", cfg.DarkTitles);
+            Row("Dark title bars for old programs", "Only the title bar, in Windows dark mode", titles, null);
             wear = new Toggle("Keep a wear map", cfg.WearMap);
             Button map = MakeButton("Show", 0, 90, false);
             map.Height = 28;
             map.Click += delegate { if (ShowWearMap != null) ShowWearMap(); };
             Row("Keep a wear map", "Which areas showed the most light; stays on this PC", wear, map);
-            titles = new Toggle("Dark title bars for old programs", cfg.DarkTitles);
-            Row("Dark title bars for old programs", "Only the title bar, in Windows dark mode", titles, null);
 
+            NewTab("Behavior");
+            Section("When it dims and goes black");
+            idle = new NumberBox("When the PC is idle", cfg.IdleMinutes, 0.5m, 240, "min");
+            Row("When the PC is idle", "No keys, mouse or controller", null, idle);
+            full = new NumberBox("During a movie or game", cfg.FullscreenMinutes, 0.5m, 240, "min");
+            Row("During a movie or game", "Full screen, or in a large window with sound", null, full);
+            movieOn = new Toggle("Full-screen movie with sound", cfg.MovieMinutes > 0);
+            movie = new NumberBox("Minutes, full-screen movie", cfg.MovieMinutes > 0 ? cfg.MovieMinutes : MovieDefault, 0.5m, 240, "min");
+            Row("Full-screen movie with sound", "Longer, while it plays; not for games", movieOn, movie);
+            halfOn = new Toggle("Dim while you use another monitor", cfg.DimMinutes > 0);
+            half = new NumberBox("Minutes before dimming", cfg.DimMinutes > 0 ? cfg.DimMinutes : new Settings().DimMinutes, 0.5m, 240, "min");
+            Row("Dim while you use another monitor", "To about 40% of the light, until you use it or rest the mouse on it", halfOn, half);
+            others = new Toggle("Dim the other monitors too", cfg.DimOthers);
+            Row("Dim the other monitors too", "During a full-screen movie or game on a protected one", others, null);
+            unusedOn = new Toggle("When you only use another monitor", cfg.UnusedMinutes > 0);
+            unused = new NumberBox("Minutes, other monitor", cfg.UnusedMinutes > 0 ? cfg.UnusedMinutes : new Settings().UnusedMinutes, 0.5m, 240, "min");
+            Row("When you only use another monitor", "No click, key or clear mouse movement on it", unusedOn, unused);
+            fade = new NumberBox("Warning", cfg.FadeSeconds, 0, 60, "sec");
+            Row("Warning before going black", "The screen dims gradually; the mouse or a key on it cancels", null, fade);
+            standbyOn = new Toggle("Then enter standby", cfg.Standby);
+            standby = new NumberBox("Minutes in black before standby", cfg.StandbyMinutes, 0, 600, "min");
+            Row("Then enter standby", "After this long in black; 0 = immediately", standbyOn, standby);
+
+            Section("When it wakes", "Always on a click on it, or a key when you work on it");
+            move = new Toggle("On mouse movement over the black screen", cfg.MouseMoveWakes);
+            Row("On mouse movement over the black screen", "Not on a small bump, nor on another monitor", move, null);
+            pad = new Toggle("On controller buttons", cfg.GamepadIsActivity);
+            Row("On controller buttons", "When you play on it; also counts as activity", pad, null);
+
+            movieOn.CheckedChanged += delegate { movie.Enabled = movieOn.Checked; };
+            movie.Enabled = movieOn.Checked;
             halfOn.CheckedChanged += delegate { half.Enabled = halfOn.Checked; };
             half.Enabled = halfOn.Checked;
             unusedOn.CheckedChanged += delegate { unused.Enabled = unusedOn.Checked; };
@@ -108,7 +127,11 @@ namespace OLEDilema
             unused.Enabled = unusedOn.Checked;
             standby.Enabled = standbyOn.Checked;
 
-            y += 18;
+            int tallest = 0;
+            foreach (Panel p in pages) tallest = Math.Max(tallest, p.Height);
+            foreach (Panel p in pages) p.Height = tallest;
+            tabs[0].Checked = true;
+            y = page.Top + tallest + 18;
             Button defaults = MakeButton("Defaults", Edge, 130, false);
             Button close = MakeButton("Close", Edge + CardWidth - 100, 100, true);
             defaults.Click += delegate { Defaults(); };
@@ -118,8 +141,8 @@ namespace OLEDilema
             CancelButton = close;        // Esc
 
             foreach (Toggle t in monitorToggles) t.CheckedChanged += OnMonitorToggled;
-            foreach (Toggle t in new[] { halfOn, unusedOn, standbyOn, move, pad, shortcutOn, dim, wear, titles }) t.CheckedChanged += delegate { Apply(); };
-            foreach (NumberBox n in new[] { idle, full, half, unused, fade, standby }) n.ValueChanged += Apply;
+            foreach (Toggle t in new[] { movieOn, halfOn, others, unusedOn, standbyOn, move, pad, shortcutOn, dim, wear, titles }) t.CheckedChanged += delegate { Apply(); };
+            foreach (NumberBox n in new[] { idle, full, movie, half, unused, fade, standby }) n.ValueChanged += Apply;
             shortcut.ValueChanged += Apply;
             startup.CheckedChanged += delegate { if (!loading) Startup.Enabled = startup.Checked; };
             RefreshSystem();
@@ -140,6 +163,31 @@ namespace OLEDilema
         {
             base.OnLoad(e);
             FitTo(Screen.FromControl(this).WorkingArea);
+        }
+
+        void NewTab(string title)
+        {
+            Panel p = page = new Panel();
+            Tab t = new Tab(title, section);
+            t.Location = new Point(tabs.Count == 0 ? Edge : tabs[tabs.Count - 1].Right + 6, 8);
+            t.CheckedChanged += delegate { p.Visible = t.Checked; };
+            p.Visible = false;
+            p.SetBounds(0, t.Bottom + 12, CardWidth + 2 * Edge, 0);
+            tabs.Add(t);
+            pages.Add(p);
+            Controls.Add(t);
+            Controls.Add(p);
+            y = 0;
+        }
+
+        /// <summary>Ctrl+Tab changes the tab, like the arrow keys when a tab has the focus.</summary>
+        protected override bool ProcessCmdKey(ref Message m, Keys key)
+        {
+            if ((key & ~Keys.Shift) != (Keys.Control | Keys.Tab)) return base.ProcessCmdKey(ref m, key);
+            Tab next = tabs[tabs[0].Checked ? 1 : 0];
+            next.Checked = true;
+            next.Focus();
+            return true;
         }
 
         /// <summary>On a small or strongly scaled screen the window does not fit, so it scrolls.</summary>
@@ -215,8 +263,8 @@ namespace OLEDilema
         void Section(string title, string note = null)
         {
             Label l = MakeLabel(title, section, Theme.AccentText, Edge, y);
-            Controls.Add(l);
-            if (note != null) Controls.Add(MakeLabel(note, small, Theme.Muted, l.Right + 8, y + 2));
+            page.Controls.Add(l);
+            if (note != null) page.Controls.Add(MakeLabel(note, small, Theme.Muted, l.Right + 8, y + 2));
             y += 26;
             card = new Panel();
             card.BackColor = Theme.Card;
@@ -226,14 +274,20 @@ namespace OLEDilema
             {
                 using (Pen pen = new Pen(Theme.Border)) e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
             };
-            Controls.Add(card);
-            rowY = 0;
+            page.Controls.Add(card);
+            page.Height = y;
             y += 12;
         }
 
         void Row(string title, string detail, Toggle toggle, Control number)
         {
-            const int h = 42;
+            NewRow();
+            Cell(title, detail, toggle, number, 0, CardWidth);
+        }
+
+        void NewRow()
+        {
+            rowY = card.Height > 0 ? card.Height - 1 : 0;
             if (rowY > 0)
             {
                 Panel line = new Panel();
@@ -241,10 +295,18 @@ namespace OLEDilema
                 line.SetBounds(14, rowY, CardWidth - 28, 1);
                 card.Controls.Add(line);
             }
-            Label t = MakeLabel(title, Font, Theme.Text, 12, rowY + 2);
+            card.Height = rowY + RowHeight + 1;
+            page.Height = card.Bottom;
+            y += RowHeight;
+        }
+
+        void Cell(string title, string detail, Toggle toggle, Control number, int x, int width)
+        {
+            const int h = RowHeight;
+            Label t = MakeLabel(title, Font, Theme.Text, x + 12, rowY + 2);
             card.Controls.Add(t);
-            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, 12, rowY + 22));
-            int right = CardWidth - 14;
+            card.Controls.Add(MakeLabel(detail, small, Theme.Muted, x + 12, rowY + 22));
+            int right = x + width - 14;
             if (toggle != null)
             {
                 toggle.Location = new Point(right - toggle.Width, rowY + (h - toggle.Height) / 2 + 1);
@@ -257,12 +319,9 @@ namespace OLEDilema
                 number.Location = new Point(right - number.Width, rowY + (h - number.Height) / 2 + 1);
                 card.Controls.Add(number);
             }
-            rowY += h;
-            card.Height = rowY + 1;
-            y += h;
         }
 
-        static Label MakeLabel(string text, Font font, Color color, int x, int top)
+        internal static Label MakeLabel(string text, Font font, Color color, int x, int top)
         {
             Label l = new Label();
             l.Text = text; l.Font = font; l.ForeColor = color; l.AutoSize = true; l.Location = new Point(x, top);
@@ -270,6 +329,13 @@ namespace OLEDilema
         }
 
         Button MakeButton(string text, int x, int width, bool primary)
+        {
+            Button b = NewButton(text, x, y, width, primary);
+            Controls.Add(b);
+            return b;
+        }
+
+        internal static Button NewButton(string text, int x, int top, int width, bool primary)
         {
             Button b = new Button();
             b.Text = text;
@@ -279,8 +345,7 @@ namespace OLEDilema
             b.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.Border;
             b.FlatAppearance.MouseOverBackColor = primary ? ControlPaint.Light(Theme.Accent, 0.2f) : Theme.Hover;
             b.FlatAppearance.MouseDownBackColor = b.BackColor;
-            b.SetBounds(x, y, width, 32);
-            Controls.Add(b);
+            b.SetBounds(x, top, width, 32);
             return b;
         }
 
@@ -291,6 +356,8 @@ namespace OLEDilema
             Settings d = new Settings();
             idle.Value = (decimal)d.IdleMinutes;
             full.Value = (decimal)d.FullscreenMinutes;
+            movie.Value = (decimal)MovieDefault;
+            movieOn.Checked = d.MovieMinutes > 0;
             half.Value = (decimal)d.DimMinutes;
             halfOn.Checked = d.DimMinutes > 0;
             unused.Value = (decimal)d.UnusedMinutes;
@@ -302,6 +369,7 @@ namespace OLEDilema
             pad.Checked = d.GamepadIsActivity;
             shortcutOn.Checked = d.ShortcutOn;
             shortcut.Value = d.Shortcut;
+            others.Checked = d.DimOthers;
             dim.Checked = d.DimWhenLocked;
             wear.Checked = d.WearMap;
             titles.Checked = d.DarkTitles;
@@ -322,6 +390,7 @@ namespace OLEDilema
             cfg.Monitors = ids;
             cfg.IdleMinutes = (double)idle.Value;
             cfg.FullscreenMinutes = (double)full.Value;
+            cfg.MovieMinutes = movieOn.Checked ? (double)movie.Value : 0;
             cfg.DimMinutes = halfOn.Checked ? (double)half.Value : 0;
             cfg.UnusedMinutes = unusedOn.Checked ? (double)unused.Value : 0;
             cfg.FadeSeconds = (int)fade.Value;
@@ -331,6 +400,7 @@ namespace OLEDilema
             cfg.ShortcutOn = shortcutOn.Checked;
             cfg.Shortcut = shortcut.Value;
             cfg.MouseMoveWakes = move.Checked;
+            cfg.DimOthers = others.Checked;
             cfg.DimWhenLocked = dim.Checked;
             cfg.WearMap = wear.Checked;
             cfg.DarkTitles = titles.Checked;

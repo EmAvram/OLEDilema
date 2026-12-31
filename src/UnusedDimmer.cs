@@ -7,6 +7,7 @@ namespace OLEDilema
 {
     /// <summary>
     /// Dims each protected monitor you are not using while you work on another one: a gentle step before going black.
+    /// Optionally also the other monitors, only for comfort, while a movie or a game fills a protected one.
     /// It is only a see-through dark window. The monitor's own brightness is never read or changed here, so there is nothing
     /// to restore and it cannot mix with the lower brightness on the lock screen (see MonitorControl).
     /// </summary>
@@ -14,11 +15,12 @@ namespace OLEDilema
     {
         const int FadeMs = 1500;
         const int RestMs = 350;          // the mouse must stay this long: it often just crosses the middle monitor
-        const double Shade = 0.27;       // lets through about half of the light, because brightness is not linear
+        const double Shade = 0.33;       // lets through about 42% of the light, because brightness is not linear
 
         class Item
         {
             public Rectangle Bounds;
+            public bool Other;           // not protected
             public uint LastUse, DimStart;
             public Overlay Cover;        // null = not dimmed
         }
@@ -38,20 +40,36 @@ namespace OLEDilema
             rest.Tick += delegate { MouseRested(); };
         }
 
-        public bool Active { get { return items.Exists(delegate(Item i) { return i.Cover != null; }); } }
+        /// <summary>
+        /// Is a protected monitor dimmed? The mouse is then read more often. For the others half a second is good enough,
+        /// so that a game does not pay for it.
+        /// </summary>
+        public bool Active { get { return items.Exists(delegate(Item i) { return i.Cover != null && !i.Other; }); } }
+
+        /// <summary>A movie or a game fills a protected monitor now, and the option for the others is on.</summary>
+        public bool DimOthers;
 
         /// <summary>The protected monitors, again after every change.</summary>
         public void SetMonitors(List<Rectangle> monitors)
         {
             Clear();
             items.Clear();
-            foreach (Rectangle b in monitors)
-            {
-                Item i = new Item();
-                i.Bounds = b;
-                i.LastUse = Native.Now();
-                items.Add(i);
-            }
+            foreach (Rectangle b in monitors) Add(b, false);
+        }
+
+        /// <summary>The unprotected ones; called after SetMonitors, only if the option is on.</summary>
+        public void AddOthers(IEnumerable<Rectangle> monitors)
+        {
+            foreach (Rectangle b in monitors) Add(b, true);
+        }
+
+        void Add(Rectangle bounds, bool other)
+        {
+            Item i = new Item();
+            i.Bounds = bounds;
+            i.Other = other;
+            i.LastUse = Native.Now();
+            items.Add(i);
         }
 
         /// <summary>Removes the dimming everywhere and starts counting again.</summary>
@@ -63,6 +81,7 @@ namespace OLEDilema
             rest.Stop();
         }
 
+        /// <param name="minutes">0 = the protected ones are not dimmed.</param>
         /// <param name="videoMinutes">Instead of "minutes" while a video or a game plays on it in a window.</param>
         /// <param name="focus">
         /// The monitor of the active window: it counts as used even if you only read there. Empty if there is none, and then
@@ -74,6 +93,8 @@ namespace OLEDilema
             foreach (Item i in items)
             {
                 bool inUse = alone || i.Bounds.IntersectsWith(focus);
+                if (i.Other) { TickOther(i, now, minutes > 0 ? minutes : 1, inUse); continue; }
+                if (minutes <= 0) { Undim(i); continue; }
                 if (!inUse && i.Cover == null && Native.Diff(now, i.LastUse) < minutes * 60000) continue;
                 // A movie or a game on it is being watched, even if you work elsewhere meanwhile.
                 if (inUse || Native.IsFullscreenOn(i.Bounds)) Use(i, now);
@@ -82,6 +103,16 @@ namespace OLEDilema
                 else if (i.Cover == null) Dim(i, now);
                 else i.Cover.Place();
             }
+        }
+
+        void TickOther(Item i, uint now, double minutes, bool inUse)
+        {
+            if (!DimOthers || inUse || Native.IsFullscreenOn(i.Bounds)) Use(i, now);
+            else if (i.Cover != null) i.Cover.Place();
+            // A video in a window there is being watched too. The sound may belong to the movie on the protected monitor, played
+            // by the same browser, so the picture must also move. Asked early, because that takes a minute to find out.
+            // Not asked again once dimmed: starting a video takes a click, and the dimming itself would look like movement.
+            else if (!video.MovieOn(i.Bounds) && Native.Diff(now, i.LastUse) >= minutes * 60000) Dim(i, now);
         }
 
         /// <summary>A click, scroll or key belongs to this area.</summary>
@@ -133,7 +164,7 @@ namespace OLEDilema
             i.Cover.ShowOn(i.Bounds);
             i.DimStart = now;
             fade.Start();
-            Log.Write("Dimmed: not used");
+            Log.Write(i.Other ? "Another monitor dimmed, for the movie or game" : "Dimmed: not used");
         }
 
         void FadeStep()

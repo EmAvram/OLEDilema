@@ -25,8 +25,11 @@ namespace OLEDilema
         const int GraceMs = 1000;      // after "Black out now", ignore the click/key that gave the command
         const int MoveGraceMs = 3000;  // the hand still leaves the mouse after that click
         const int OffWaitMs = 10000;   // all monitors in standby, but a bump lit them: send them back after this long
+        const int MissingMs = 60000;   // a monitor coming back from standby needs a few seconds
+        const int MovieLeadMs = 75000; // two comparisons, half a minute apart, and a little more
         const int TrimMs = 30 * 60 * 1000;
         const int ClearMove = 150;     // mouse steps within a second, a few millimetres: more than a bump
+        const int RestMs = 350;        // the mouse must stay this long to count as use: it often just crosses the middle monitor
 
         Settings cfg;
         readonly NotifyIcon tray = new NotifyIcon();
@@ -43,10 +46,12 @@ namespace OLEDilema
 
         State state = State.Watching;
         int forgottenPauseMs = 4 * 3600 * 1000;     // longer than almost any movie
-        DateTime pausedUntil = DateTime.MinValue;   // MaxValue = until resumed by hand
+        int pauseMs;              // 0 = not paused, -1 = until resumed by hand
+        uint pauseStart;          // measured like everything else, so changing the clock does not make a pause longer
         uint lastActivity;        // last real activity: keys, mouse moved, controller buttons
-        uint lastOledUse;         // last click, scroll or key on a protected monitor
+        uint lastOledUse;         // last click, scroll, key or clear mouse movement on a protected monitor
         uint lastOledMouse;       // last mouse movement over a protected monitor
+        uint lastOledClear;       // the same, but clear movement, not a bump
         bool unusedMode;          // going black because the work is on another monitor: activity there does not cancel the warning
         List<MonitorInfo> targets;    // cached; null = recalculate
         List<Rectangle> oledBounds = new List<Rectangle>();
@@ -74,6 +79,12 @@ namespace OLEDilema
         int offWait;              // wait before sending them back; grows if something keeps lighting them
         uint offWokenAt;
         SettingsForm settingsForm;
+        Notice notice, missingNotice;
+        bool missing, missingDone;    // a protected monitor is not connected; already handled for the current monitors
+        bool missingAll;              // the message says that none was found
+        List<string> lost = new List<string>();      // their IDs
+        uint missingSince;
+        readonly List<string> missingTold = new List<string>();     // what we already told about since the start
         readonly uint[] padPacket = new uint[4];
         readonly bool[] padPresent = new bool[4];
         uint lastPadPoll, lastPadScan, lastKeepOn, lastTopmost;
@@ -87,7 +98,7 @@ namespace OLEDilema
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
-            lastOledMouse = moveStart = lastPadPoll = lastPadScan = lastKeepOn = lastTopmost = offWokenAt = Native.Now() - 60000;
+            lastOledMouse = lastOledClear = moveStart = lastPadPoll = lastPadScan = lastKeepOn = lastTopmost = offWokenAt = Native.Now() - 60000;
 
             cfg = Settings.Load();
             bool sure = true, saved = true;
@@ -163,13 +174,15 @@ namespace OLEDilema
             Log.Write("Started. Protected monitors: " + string.Join(",", cfg.Monitors.ToArray()));
 
             if (!saved)
-                tray.ShowBalloonTip(8000, "OLEDilema cannot save its settings",
-                    "Exit it, move OLEDilema.exe to a folder of its own where you can save files, then start it again.", ToolTipIcon.Warning);
+                Tell("OLEDilema cannot save its settings",
+                    "Exit it, move OLEDilema.exe to a folder of its own where you can save files, then start it again.", 0);
+            else if (Recovery.Restarted)
+                Tell("OLEDilema started again", "It stopped because of an error. The protection is on again.", 0);
             if (startBlack) ToggleBlack(false);
             else if (!sure) OpenSettings();
             else if (showWelcome && saved)
-                tray.ShowBalloonTip(8000, "OLEDilema is active",
-                    "Double-click the icon to black out the monitor, click the black screen to wake it. Right-click for settings.", ToolTipIcon.Info);
+                Tell("OLEDilema is active",
+                    "Double-click the icon to black out the monitor, click the black screen to wake it. Right-click for settings.", 20);
         }
 
         static void StyleMenus(ToolStripDropDownMenu menu)
@@ -208,8 +221,11 @@ namespace OLEDilema
             if (targets == null)
             {
                 targets = FindTargets();
+                lost = cfg.Monitors.FindAll(delegate(string id) { return !targets.Exists(delegate(MonitorInfo m) { return m.Id == id; }); });
                 oledBounds = targets.ConvertAll(delegate(MonitorInfo m) { return m.Bounds; });
                 dimmer.SetMonitors(oledBounds);
+                if (cfg.DimOthers && targets.Count > 0)
+                    foreach (Screen s in Screen.AllScreens) if (!oledBounds.Contains(s.Bounds)) dimmer.AddOthers(new[] { s.Bounds });
                 if (wear != null) wear.SetMonitors(targets);
             }
             return targets;
@@ -222,7 +238,7 @@ namespace OLEDilema
 
         // ---------------------------------------------------------------- states
 
-        bool Paused { get { return DateTime.Now < pausedUntil; } }
+        bool Paused { get { return pauseMs != 0; } }
 
         bool FullscreenOnOled()
         {
@@ -235,10 +251,17 @@ namespace OLEDilema
             return FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingOn(m.Bounds); });
         }
 
+        /// <summary>A movie that really plays: full screen, with sound, moving, and not a game.</summary>
+        bool MovieOnOled()
+        {
+            return cfg.MovieMinutes > cfg.FullscreenMinutes
+                && Targets().Exists(delegate(MonitorInfo m) { return Native.IsFullscreenOn(m.Bounds) && video.MovieOn(m.Bounds); });
+        }
+
         double LimitMinutes()
         {
             bool longer = FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingNow(m.Bounds); });
-            return longer ? cfg.FullscreenMinutes : cfg.IdleMinutes;
+            return MovieOnOled() ? cfg.MovieMinutes : longer ? cfg.FullscreenMinutes : cfg.IdleMinutes;
         }
 
         void Touch() { lastActivity = lastOledUse = Native.Now(); }
@@ -326,6 +349,7 @@ namespace OLEDilema
         void Tick()
         {
             uint now = Native.Now();
+            if (pauseMs > 0 && now - pauseStart >= pauseMs) pauseMs = 0;
             SetPadMode();
             PollGamepads(now);
             bool unexplained = UnexplainedInput(now);
@@ -339,10 +363,10 @@ namespace OLEDilema
             if (state == State.Watching)
             {
                 // A forgotten "Until I resume" pause: after this many hours without activity nobody is at the PC.
-                if (pausedUntil == DateTime.MaxValue && IdleMs() >= forgottenPauseMs) Resume("forgotten pause");
+                if (pauseMs < 0 && IdleMs() >= forgottenPauseMs) Resume("forgotten pause");
                 bool paused = Paused;
                 UpdateIcon();
-                string tip = "OLEDilema - " + (paused ? PauseText() : "active");
+                string tip = "OLEDilema - " + (paused ? PauseText() : Targets().Count == 0 ? "no protected monitor" : "active");
                 if (tray.Text != tip) tray.Text = tip;
                 if (trimPending || video.JustLoaded || now - lastTrim > TrimMs)
                 {
@@ -353,18 +377,32 @@ namespace OLEDilema
                 // Also while paused: the monitor is lit, so it ages.
                 if (wear != null && !locked && displayOn) { Targets(); wear.Tick(now); }
                 if (paused || locked) { dimmer.Clear(); return; }
-                Targets();
-                if (cfg.DimMinutes > 0) dimmer.Tick(now, cfg.DimMinutes, cfg.FullscreenMinutes / 2, ActiveWindowArea());
+                CheckMissing(now);
+                int still = Native.Diff(now, lastOledClear);
+                bool mouseOn = still >= 0 && still < 2 * WatchTick && CursorOnOled();
+                if (mouseOn && still >= RestMs) lastOledUse = lastOledClear;
+                dimmer.DimOthers = cfg.DimOthers && FullscreenOnOled();
+                if (cfg.DimMinutes > 0 || cfg.DimOthers) dimmer.Tick(now, cfg.DimMinutes, cfg.FullscreenMinutes / 2, ActiveWindowArea());
                 input.Period = dimmer.Active ? InputReader.Medium : InputReader.Slow;     // a click must light it at once
                 // "Is a movie or a game on it?" is only checked once the shortest interval has already passed.
                 bool idleDue = IdleMs() >= FadeStart(Math.Min(cfg.IdleMinutes, cfg.FullscreenMinutes));
                 bool unusedDue = cfg.UnusedMinutes > 0 && Native.Diff(now, lastOledUse) >= FadeStart(cfg.UnusedMinutes);
                 if (!idleDue && !unusedDue) return;
+                if (mouseOn && still < RestMs) return;       // it just arrived: the next tick knows if it stays
                 bool full = VideoOnOled();
-                if (IdleMs() >= FadeStart(full ? cfg.FullscreenMinutes : cfg.IdleMinutes)) StartFade(false);
+                // Starts looking for movement early, so the answer is ready in time.
+                int longest = Math.Max(IdleMs(), Native.Diff(now, lastOledUse));
+                if (full && longest >= FadeStart(cfg.FullscreenMinutes) - MovieLeadMs) MovieOnOled();
+                idleDue = IdleMs() >= FadeStart(full ? cfg.FullscreenMinutes : cfg.IdleMinutes);
                 // A movie on the OLED while you work elsewhere gets at least the movie time.
-                else if (unusedDue && (!full || Native.Diff(now, lastOledUse) >= FadeStart(cfg.FullscreenMinutes)))
-                    StartFade(true);
+                unusedDue = unusedDue && (!full || Native.Diff(now, lastOledUse) >= FadeStart(cfg.FullscreenMinutes));
+                if ((idleDue || unusedDue) && MovieOnOled())
+                {
+                    idleDue = IdleMs() >= FadeStart(cfg.MovieMinutes);
+                    unusedDue = unusedDue && Native.Diff(now, lastOledUse) >= FadeStart(cfg.MovieMinutes);
+                }
+                if (idleDue) StartFade(false);
+                else if (unusedDue) StartFade(true);
             }
             else if (state == State.Fading)
             {
@@ -629,7 +667,7 @@ namespace OLEDilema
         void OnInput(InputBatch b)
         {
             uint now = Native.Now();
-            if (b.MouseButton || b.MouseMove > 0) OnMouse(now, b.MouseButton, b.MouseMove);
+            if (b.MouseButton || b.MouseMove > 0) OnMouse(now, b.MouseButton, b.Click, b.MouseMove);
             if (b.PadButton && cfg.GamepadIsActivity) OnPad(now, true);
             if (b.Key)
             {
@@ -648,7 +686,7 @@ namespace OLEDilema
             }
         }
 
-        void OnMouse(uint now, bool button, int move)
+        void OnMouse(uint now, bool button, bool click, int move)
         {
             // A few pixels per second = a jittery sensor or a bumped desk, not activity.
             if (Native.Diff(now, moveStart) > 1000) { moveStart = now; moveSum = 0; }
@@ -660,18 +698,21 @@ namespace OLEDilema
             if (CursorOnOled())
             {
                 lastOledMouse = now;
-                if (button) lastOledUse = now;     // movement does not count: the cursor often crosses the middle screen
+                if (moveSum >= ClearMove) lastOledClear = now;      // counts as use if it stays there, see Tick
+                // During the warning there is no time to wait.
+                if (button || (state == State.Fading && moveSum >= ClearMove)) lastOledUse = now;
             }
+            // We read the mouse twice a second, so it may have left right after the click. The clicked window is still active.
+            else if (click && FocusOnOled()) lastOledUse = now;
             if (cfg.MouseMoveWakes && moveSum >= ClearMove) OnClearMove(now);
         }
 
-        /// <summary>Optional: movement over a black or dimming screen wakes it, like a click.</summary>
+        /// <summary>Optional: movement over a black screen wakes it, like a click.</summary>
         void OnClearMove(uint now)
         {
             // If the only monitor disappeared from Windows while in standby, there is no "over it" to check.
             bool onIt = CursorOnOled() || (allProtected && Targets().Count == 0);
-            if (state == State.Fading && onIt) lastOledUse = now;
-            else if (onIt) WakeByUser("mouse movement", MoveGraceMs);
+            if (onIt) WakeByUser("mouse movement", MoveGraceMs);
             else if (CursorOnBlack()) UncoverOthers("mouse movement", MoveGraceMs);
         }
 
@@ -782,6 +823,7 @@ namespace OLEDilema
         void OnDisplayChanged(object sender, EventArgs e)
         {
             targets = null;
+            missing = missingDone = false;
             dimmer.Clear();
             if (!locked) MonitorControl.Restore();     // a monitor disconnected while dimmed may be back
             if (state != State.Black) MonitorControl.CheckAwake(cfg.Monitors);      // or while in standby
@@ -855,21 +897,23 @@ namespace OLEDilema
         {
             Wake("pause");
             dimmer.Clear();
-            pausedUntil = minutes == 0 ? DateTime.MaxValue : DateTime.Now.AddMinutes(minutes);
+            pauseMs = minutes == 0 ? -1 : minutes * 60000;
+            pauseStart = Native.Now();
             Log.Write("Paused " + (minutes == 0 ? "until resumed" : minutes + " min"));
         }
 
         void Resume(string reason = null)
         {
-            pausedUntil = DateTime.MinValue;
+            pauseMs = 0;
             Touch();
             Log.Write("Protection resumed" + (reason == null ? "" : " (" + reason + ")"));
         }
 
         string PauseText()
         {
-            return pausedUntil == DateTime.MaxValue ? "paused until you resume"
-                : "paused until " + pausedUntil.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (pauseMs < 0) return "paused until you resume";
+            DateTime end = DateTime.Now.AddMilliseconds(pauseMs - Native.Diff(Native.Now(), pauseStart));
+            return "paused until " + end.ToString("HH:mm", CultureInfo.InvariantCulture);
         }
 
         // How many are black now, not how many are chosen: "All monitors" also blacks out the others.
@@ -915,6 +959,53 @@ namespace OLEDilema
             Native.SetForegroundWindow(settingsForm.Handle);
         }
 
+        /// <summary>Replaces the previous message, if it is still open.</summary>
+        void Tell(string title, string text, int seconds, string action = null, Action onAction = null)
+        {
+            if (notice != null) notice.Close();
+            Notice n = new Notice(title, text, seconds, action, onAction);
+            n.FormClosed += delegate { if (notice == n) notice = null; if (missingNotice == n) missingNotice = null; n.Dispose(); trimPending = true; };
+            n.IdleMs = IdleMs;
+            notice = n;
+            n.Show();
+        }
+
+        /// <summary>
+        /// Without this, nobody would notice that the protection has stopped: with another cable the same monitor can have
+        /// another ID, and if two monitors show the same picture Windows reports only one of them.
+        /// </summary>
+        void CheckMissing(uint now)
+        {
+            bool none = Targets().Count == 0;
+            if (missingNotice != null && (lost.Count == 0 || (missingAll && !none))) missingNotice.Close();
+            if (lost.Count == 0 || !displayOn) { missing = missingDone = false; return; }
+            if (missingDone) return;
+            if (!missing) { missing = true; missingSince = now; }
+            if (Native.Diff(now, missingSince) < MissingMs || Native.IsFullscreenOn(Screen.PrimaryScreen.Bounds)) return;
+            missingDone = true;
+
+            List<string> connected = MonitorInfo.All().ConvertAll(delegate(MonitorInfo m) { return m.Id; });
+            connected.Sort(StringComparer.Ordinal);
+            string which = string.Join(",", lost.ToArray()) + ">" + string.Join(",", connected.ToArray());
+            // Once for the same monitors: whoever often turns one off already knows. If others are still protected, the missing
+            // one may be an old monitor, so that is not repeated after a restart either.
+            if (missingTold.Contains(which) || (!none && cfg.ToldMissing.Contains(which))) return;
+            missingTold.Add(which);
+            if (!cfg.ToldMissing.Contains(which))
+            {
+                cfg.ToldMissing.Add(which);
+                if (cfg.ToldMissing.Count > 20) cfg.ToldMissing.RemoveAt(0);
+                cfg.TrySave();
+            }
+            Log.Write("Protected monitor not found: " + which);
+            Tell(!none ? "A protected monitor was not found" : lost.Count > 1 ? "The protected monitors were not found" : "The protected monitor was not found",
+                (none ? "" : "The rest are still protected. ")
+                + "Click here to choose the monitor to protect. If it is only turned off, you can ignore this.",
+                0, "Settings", OpenSettings);
+            missingNotice = notice;
+            missingAll = none;
+        }
+
         void SwitchWearMap()
         {
             if (cfg.WearMap == (wear != null)) return;
@@ -943,7 +1034,7 @@ namespace OLEDilema
             catch (Exception e)       // no browser, full disk…
             {
                 Log.Write("Wear map: " + e.Message);
-                tray.ShowBalloonTip(5000, "Could not show the wear map", e.Message, ToolTipIcon.Warning);
+                Tell("Could not show the wear map", e.Message, 0);
             }
             trimPending = true;
         }
@@ -953,9 +1044,9 @@ namespace OLEDilema
             if (wear == null) return;
             Targets();
             bool ok = wear.StartOver();
-            tray.ShowBalloonTip(5000, ok ? "The wear map starts over" : "The wear map was not cleared",
+            Tell(ok ? "The wear map starts over" : "The wear map was not cleared",
                 ok ? "The previous one was kept next to the program, as a file ending in .old.dat." : "Its file is in use or the folder is read-only.",
-                ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                ok ? 20 : 0);
         }
 
         void ToggleLog()
@@ -978,6 +1069,7 @@ namespace OLEDilema
             if (quitting) return;      // --quit repeats the command while waiting
             quitting = true;
             Wake("exit");
+            if (notice != null) notice.Close();
             dimmer.Clear();
             timer.Stop();
             MonitorControl.Restore();        // starts at once, in the background

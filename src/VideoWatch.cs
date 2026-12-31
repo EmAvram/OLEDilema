@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace OLEDilema
 {
@@ -20,6 +22,9 @@ namespace OLEDilema
         const int HoldMs = 60000;        // still counts as playing this long after the last sound
         const int FirstHoldMs = 10000;   // the first check may fall on a quiet moment
         const int StuckMs = 10000;       // no answer after this long: counts as not playing
+        const int Lines = 8, Step = 4;   // to see movement: this many thin lines of the monitor, every fourth pixel
+        const int SampleMs = 25000;      // at least this long between two looks, so that a calm scene still changes
+        const int StillLimit = 2;        // this many looks without any change: paused
         const int Columns = 10, Rows = 6, LargePoints = 6;      // a large window covers a tenth of the monitor
 
         enum Found { Nothing, Silent, Sound }
@@ -31,6 +36,12 @@ namespace OLEDilema
             public volatile bool Busy;
             public volatile bool Heard;  // since the questions about this monitor began
             public volatile uint Until;  // counts as playing until then
+            public volatile string Program;      // who plays the sound; null = not known yet
+            public volatile bool Game;
+            public volatile uint MovieAsked;     // only then is it worth looking for movement
+            public volatile int Still;           // looks in a row without any change
+            public int[] Seen;                   // the last look, used only by the check
+            public uint SeenAt;
             public bool Playing;         // the last answer, for the log
         }
 
@@ -51,17 +62,32 @@ namespace OLEDilema
         /// <summary>Quick enough for the main timer: gives the last known answer and starts a new check when needed.</summary>
         public bool PlayingOn(Rectangle area)
         {
-            Item i = items.Find(delegate(Item x) { return x.Area == area; });
-            if (i == null)
-            {
-                i = new Item();
-                i.Area = area;
-                i.Started = i.Until = Native.Now() - 10 * CheckMs;
-                items.Add(i);
-            }
+            Item i = ItemFor(area);
             bool playing = Ask(i, Native.Now());
             if (playing != i.Playing) Log.Write(playing ? "A video or game may be playing in a window" : "No video or game in a window any more");
             return i.Playing = playing;
+        }
+
+        Item ItemFor(Rectangle area)
+        {
+            Item i = items.Find(delegate(Item x) { return x.Area == area; });
+            if (i != null) return i;
+            i = new Item();
+            i.Area = area;
+            i.Started = i.Until = i.MovieAsked = Native.Now() - 10 * CheckMs;
+            items.Add(i);
+            return i;
+        }
+
+        /// <summary>
+        /// For a full-screen movie: also not a game, because its sound goes on in a menu too, and the picture must move. The sound
+        /// may come from another window of the same program, while the movie here is paused.
+        /// </summary>
+        public bool MovieOn(Rectangle area)
+        {
+            Item i = ItemFor(area);
+            i.MovieAsked = Native.Now();
+            return PlayingOn(area) && !i.Game && i.Still < StillLimit;
         }
 
         /// <summary>For the menu: waits a moment for the answer.</summary>
@@ -80,7 +106,10 @@ namespace OLEDilema
             // Nobody asked for a while, so the monitor was in use: start over. A negative age means 25 days have passed.
             if (age < 0 || age > CheckMs + 15000)
             {
-                i.Heard = false;
+                i.Heard = i.Game = false;
+                i.Program = null;
+                i.Still = 0;
+                i.Seen = null;
                 i.Until = keptOn ? unchecked(now + FirstHoldMs) : now;
                 age = CheckMs;
             }
@@ -107,7 +136,14 @@ namespace OLEDilema
         {
             try
             {
-                Found f = Look(i.Area);
+                string program;
+                Found f = Look(i.Area, out program);
+                if (f == Found.Sound && program != i.Program)
+                {
+                    i.Game = IsGame(program);
+                    i.Program = program;
+                }
+                if (f == Found.Sound && !i.Game && Native.Diff(Native.Now(), i.MovieAsked) < 5000) LookForMovement(i);
                 uint now = Native.Now();
                 if (f == Found.Sound) { i.Heard = true; i.Until = unchecked(now + HoldMs); }
                 else if (f == Found.Nothing && !i.Heard) i.Until = now;
@@ -118,6 +154,63 @@ namespace OLEDilema
                 Log.Write("Video check: " + ex.Message);
             }
             finally { i.Busy = false; loaded = true; }
+        }
+
+        /// <summary>
+        /// Compares a few thin lines of the monitor with those from half a minute ago. A paused movie is exactly the same.
+        /// The pixels only stay in memory until the next look.
+        /// </summary>
+        static void LookForMovement(Item i)
+        {
+            uint now = Native.Now();
+            if (i.Seen != null && Native.Diff(now, i.SeenAt) < SampleMs) return;
+            bool black;
+            int[] seen;
+            try { seen = ReadLines(i.Area, out black); }
+            catch (System.ComponentModel.Win32Exception) { i.Still = 0; return; }      // for example while Windows asks for permission
+            // All black: a protected movie that cannot be read, or a dark scene. Then only the sound counts.
+            if (black || i.Seen == null || Moved(i.Seen, seen)) i.Still = 0;
+            else i.Still = i.Still + 1;
+            i.Seen = seen;
+            i.SeenAt = now;
+            if (i.Still == StillLimit) Log.Write("The full-screen picture stands still");
+        }
+
+        static int[] ReadLines(Rectangle area, out bool black)
+        {
+            int columns = area.Width / Step, lit = 0;
+            int[] seen = new int[columns * Lines];
+            using (Bitmap b = new Bitmap(area.Width, Lines, PixelFormat.Format32bppRgb))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                    for (int n = 0; n < Lines; n++)
+                        g.CopyFromScreen(area.Left, area.Top + (2 * n + 1) * area.Height / (2 * Lines), 0, n, new Size(area.Width, 1));
+                BitmapData d = b.LockBits(new Rectangle(0, 0, area.Width, Lines), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                try
+                {
+                    for (int n = 0; n < seen.Length; n++)
+                    {
+                        seen[n] = Marshal.ReadInt32(d.Scan0, n / columns * d.Stride + n % columns * Step * 4) & 0xFFFFFF;
+                        if (Difference(seen[n], 0) > 24) lit++;
+                    }
+                }
+                finally { b.UnlockBits(d); }
+            }
+            black = lit < seen.Length / 200;
+            return seen;
+        }
+
+        /// <summary>More than one pixel in a thousand is clearly different.</summary>
+        static bool Moved(int[] before, int[] after)
+        {
+            int changed = 0;
+            for (int n = 0; n < after.Length; n++) if (Difference(before[n], after[n]) > 24) changed++;
+            return changed > after.Length / 1000;
+        }
+
+        static int Difference(int a, int b)
+        {
+            return Math.Abs((a & 255) - (b & 255)) + Math.Abs((a >> 8 & 255) - (b >> 8 & 255)) + Math.Abs((a >> 16 & 255) - (b >> 16 & 255));
         }
 
         // ---------------------------------------------------------------- the three questions
@@ -132,13 +225,15 @@ namespace OLEDilema
             return CallNtPowerInformation(16, IntPtr.Zero, 0, out state, 4) == 0 && (state & 2) != 0;     // ES_DISPLAY_REQUIRED
         }
 
-        static Found Look(Rectangle area)
+        static Found Look(Rectangle area, out string program)
         {
+            program = null;
             List<string> open = new List<string>(), loud = new List<string>();
             FindSound(open, loud);
             if (open.Count == 0) return Found.Nothing;
-            if (HasLargeWindow(loud, area)) return Found.Sound;
-            return HasLargeWindow(open, area) ? Found.Silent : Found.Nothing;
+            program = WithLargeWindow(loud, area);
+            if (program != null) return Found.Sound;
+            return WithLargeWindow(open, area) != null ? Found.Silent : Found.Nothing;
         }
 
         /// <summary>Programs with an open sound stream, and those heard right now.</summary>
@@ -194,14 +289,15 @@ namespace OLEDilema
         static void Release(object o) { if (o != null) Marshal.ReleaseComObject(o); }
 
         /// <summary>
-        /// Compared by program file, because browsers play the sound from another process than the one with the window.
-        /// Looking at points of the monitor leaves out covered and minimized windows.
+        /// The first of these programs that covers a tenth of the monitor, or null. Compared by program file, because browsers
+        /// play the sound from another process than the one with the window. Looking at points of the monitor leaves out covered
+        /// and minimized windows.
         /// </summary>
-        static bool HasLargeWindow(List<string> programs, Rectangle area)
+        static string WithLargeWindow(List<string> programs, Rectangle area)
         {
-            if (programs.Count == 0) return false;
-            Dictionary<uint, bool> known = new Dictionary<uint, bool>();
-            int points = 0;
+            if (programs.Count == 0) return null;
+            Dictionary<uint, string> known = new Dictionary<uint, string>();
+            Dictionary<string, int> points = new Dictionary<string, int>();
             for (int n = 0; n < Columns * Rows; n++)
             {
                 Native.POINT p;
@@ -210,22 +306,45 @@ namespace OLEDilema
                 IntPtr h = Native.WindowFromPoint(p), top = Native.GetAncestor(h, 2);
                 if (h == IntPtr.Zero || Native.IsDesktop(top)) continue;
                 // Store apps and programs with a browser inside: the part with the video belongs to another process than the frame.
-                if (IsOneOf(h, programs, known) || (top != h && IsOneOf(top, programs, known))) points++;
+                string program = OneOf(h, programs, known) ?? (top != h ? OneOf(top, programs, known) : null);
+                if (program == null) continue;
+                int count;
+                points.TryGetValue(program, out count);
+                if (count + 1 >= LargePoints) return program;
+                points[program] = count + 1;
             }
-            return points >= LargePoints;
+            return null;
         }
 
-        static bool IsOneOf(IntPtr window, List<string> programs, Dictionary<uint, bool> known)
+        /// <summary>The program of the window if it is in the list, otherwise null.</summary>
+        static string OneOf(IntPtr window, List<string> programs, Dictionary<uint, string> known)
         {
             uint process;
-            bool yes;
-            if (GetWindowThreadProcessId(window, out process) == 0) return false;
-            if (!known.TryGetValue(process, out yes))
+            string program;
+            if (GetWindowThreadProcessId(window, out process) == 0) return null;
+            if (!known.TryGetValue(process, out program))
             {
-                string program = ProgramOf(process);
-                known[process] = yes = program != null && programs.Contains(program);
+                program = ProgramOf(process);
+                if (program != null && !programs.Contains(program)) program = null;
+                known[process] = program;
             }
-            return yes;
+            return program;
+        }
+
+        /// <summary>Windows keeps a list of the games it recognised, for its Game Bar.</summary>
+        static bool IsGame(string program)
+        {
+            using (RegistryKey games = Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore\Children"))
+            {
+                if (games == null) return false;
+                foreach (string name in games.GetSubKeyNames())
+                    using (RegistryKey game = games.OpenSubKey(name))
+                    {
+                        string path = game == null ? null : game.GetValue("MatchedExeFullPath") as string;
+                        if (path != null && string.Equals(path, program, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+            }
+            return false;
         }
 
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);

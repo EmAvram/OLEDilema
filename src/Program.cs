@@ -8,7 +8,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OLEDilema")]
 [assembly: AssemblyProduct("OLEDilema")]
 [assembly: AssemblyDescription("Burn-in protection for OLED monitors")]
-[assembly: AssemblyVersion("1.5.4.0")]
+[assembly: AssemblyVersion("1.6.2.0")]
 
 namespace OLEDilema
 {
@@ -25,15 +25,17 @@ namespace OLEDilema
 
         // Arguments: --install (start with Windows, desktop shortcut, launch), --quit, --black (black out now),
         //            --all-off (all monitors to standby),
+        //            --restarted (Windows starts it again after a crash),
         //            --data <folder> (separate settings, for tests), --make-icon <file>
         [STAThread]
         static int Main(string[] args)
         {
             bool welcome = false, black = false;
+            string dataDir = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--make-icon" && i + 1 < args.Length) { IconArt.WriteIco(args[i + 1]); return 0; }
-                if (args[i] == "--data" && i + 1 < args.Length) Settings.DataDir = Path.GetFullPath(args[++i]);
+                if (args[i] == "--data" && i + 1 < args.Length) Settings.DataDir = dataDir = Path.GetFullPath(args[++i]);
                 else if (args[i] == "--quit") return StopRunning() ? 0 : 1;
                 else if (args[i] == "--black")
                 {
@@ -43,16 +45,18 @@ namespace OLEDilema
                 else if (args[i] == "--all-off") return Send(TrayApp.MsgAllOff) ? 0 : 1;
                 else if (args[i] == "--install") return Install();
                 else if (args[i] == "--welcome") welcome = true;
+                else if (args[i] == Recovery.Argument) Recovery.Restarted = true;
             }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Recovery.Start(dataDir);
             bool first;
             using (Mutex mutex = new Mutex(true, MutexName, out first))
             {
                 if (!first)
                 {
-                    Send(TrayApp.MsgShowSettings);
+                    if (!Recovery.Restarted) Send(TrayApp.MsgShowSettings);     // started by hand in the meantime
                     return 0;
                 }
                 using (TrayApp app = new TrayApp(welcome, black))

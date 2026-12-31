@@ -9,6 +9,7 @@ namespace OLEDilema
     internal struct InputBatch
     {
         public bool Key, MouseButton, PadButton;     // MouseButton includes the wheel
+        public bool Click;                           // a mouse button pressed
         public bool Tap;                             // Shift, Ctrl or Alt pressed and released alone, so not while typing
         public int MouseMove;
     }
@@ -107,7 +108,9 @@ namespace OLEDilema
                         if (type == RawMouse)
                         {
                             b.MouseMove += Math.Abs(Marshal.ReadInt32(p, Header + 12)) + Math.Abs(Marshal.ReadInt32(p, Header + 16));
-                            if (Marshal.ReadInt16(p, Header + 4) != 0) { b.MouseButton = true; alone = 0; }
+                            int buttons = Marshal.ReadInt16(p, Header + 4);
+                            if (buttons != 0) { b.MouseButton = true; alone = 0; }
+                            if ((buttons & 0x155) != 0) b.Click = true;      // any of the five, going down
                         }
                         else if (type == RawKeyboard)
                         {
