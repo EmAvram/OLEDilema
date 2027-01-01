@@ -8,7 +8,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OLEDilema")]
 [assembly: AssemblyProduct("OLEDilema")]
 [assembly: AssemblyDescription("Burn-in protection for OLED monitors")]
-[assembly: AssemblyVersion("1.6.2.0")]
+[assembly: AssemblyVersion("1.6.3.0")]
 
 namespace OLEDilema
 {

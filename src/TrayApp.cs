@@ -558,21 +558,36 @@ namespace OLEDilema
             SetPace(FadeTick, InputReader.Fast);
         }
 
+        /// <summary>
+        /// Covers the monitors, as they are now. If they are black already, a monitor that is still in the same place keeps
+        /// its window, so what is below does not show for a moment when the monitors come back from standby.
+        /// </summary>
         bool ShowOverlays()
         {
-            CloseOverlays();
+            List<Overlay> old = new List<Overlay>(overlays);
+            overlays.Clear();
             foreach (MonitorInfo m in coverAll ? MonitorInfo.All() : Targets())
             {
-                Overlay o = new Overlay();
                 Rectangle where = m.Bounds;
+                Overlay o = old.Find(delegate(Overlay x) { return x.Area == where && !x.IsDisposed; });
+                if (o != null)
+                {
+                    old.Remove(o);
+                    o.Place();
+                    overlays.Add(o);
+                    continue;
+                }
+                o = new Overlay();
                 o.Clicked += delegate
                 {
                     if (OnOled(where)) WakeByUser("click", ClickGraceMs);
                     else UncoverOthers("click", ClickGraceMs);
                 };
-                o.ShowOn(m.Bounds);
+                o.ShowOn(m.Bounds, state == State.Black);
                 overlays.Add(o);
             }
+            foreach (Overlay o in old) o.Dispose();      // only after the new ones are in place
+            if (overlays.Count == 0) RestoreToasts();
             return overlays.Count > 0;
         }
 
@@ -831,7 +846,8 @@ namespace OLEDilema
             else if (state == State.Black)
             {
                 // Monitors can come back in other positions after standby; put the black back in place.
-                if (ShowOverlays()) foreach (Overlay o in overlays) o.MakeSolid();
+                Log.Write("Monitors changed, black placed again");
+                ShowOverlays();
             }
         }
 

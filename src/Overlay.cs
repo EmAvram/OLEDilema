@@ -17,6 +17,8 @@ namespace OLEDilema
         bool solid;
         Rectangle area;      // kept separately: Windows may resize the window when scaling changes
 
+        public Rectangle Area { get { return area; } }
+
         public Overlay()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -40,13 +42,17 @@ namespace OLEDilema
             }
         }
 
-        public void ShowOn(Rectangle bounds)
+        /// <param name="black">Fully black from its first moment; otherwise invisible until SetAlpha.</param>
+        public void ShowOn(Rectangle bounds, bool black = false)
         {
             area = bounds;
-            SetAlpha(0);
+            SetAlpha(black ? 1 : 0);
             Bounds = bounds;
             if (!Visible) Show();
             Place();
+            if (!black) return;
+            MakeSolid();
+            Update();
         }
 
         // A timer may still tick after Windows destroyed the window (at shutdown), hence the IsDisposed checks.

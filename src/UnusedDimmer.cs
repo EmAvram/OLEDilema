@@ -14,6 +14,7 @@ namespace OLEDilema
     internal class UnusedDimmer
     {
         const int FadeMs = 1500;
+        const int ReturnMs = 300;        // back to full light: gentle, but never in your way
         const int RestMs = 350;          // the mouse must stay this long: it often just crosses the middle monitor
         const double Shade = 0.33;       // lets through about 42% of the light, because brightness is not linear
 
@@ -25,7 +26,16 @@ namespace OLEDilema
             public Overlay Cover;        // null = not dimmed
         }
 
+        /// <summary>The dimming of a monitor that is in use again, for the moment until it is gone.</summary>
+        class Leaving
+        {
+            public Overlay Cover;
+            public double From;
+            public uint Start;
+        }
+
         readonly List<Item> items = new List<Item>();
+        readonly List<Leaving> leaving = new List<Leaving>();
         readonly Timer fade = new Timer(), rest = new Timer();
         Item under;                      // the monitor where the mouse may be resting
 
@@ -34,7 +44,7 @@ namespace OLEDilema
         public UnusedDimmer(VideoWatch videoWatch)
         {
             video = videoWatch;
-            fade.Interval = 40;          // both timers run only for a moment, never while just watching
+            // Both timers run only for a moment, never while just watching
             fade.Tick += delegate { FadeStep(); };
             rest.Interval = RestMs;
             rest.Tick += delegate { MouseRested(); };
@@ -72,11 +82,13 @@ namespace OLEDilema
             items.Add(i);
         }
 
-        /// <summary>Removes the dimming everywhere and starts counting again.</summary>
+        /// <summary>Removes the dimming everywhere, at once, and starts counting again.</summary>
         public void Clear()
         {
             uint now = Native.Now();
             foreach (Item i in items) Use(i, now);
+            DropLeaving();
+            fade.Stop();
             under = null;
             rest.Stop();
         }
@@ -97,7 +109,8 @@ namespace OLEDilema
                 if (minutes <= 0) { Undim(i); continue; }
                 if (!inUse && i.Cover == null && Native.Diff(now, i.LastUse) < minutes * 60000) continue;
                 // A movie or a game on it is being watched, even if you work elsewhere meanwhile.
-                if (inUse || Native.IsFullscreenOn(i.Bounds)) Use(i, now);
+                if (inUse) Use(i, now);
+                else if (Native.IsFullscreenOn(i.Bounds)) UseAtOnce(i, now);
                 // In a window, the rest of the picture stands still, so it only dims later. The time already passed counts.
                 else if (Native.Diff(now, i.LastUse) < videoMinutes * 60000 && video.PlayingOn(i.Bounds)) Undim(i);
                 else if (i.Cover == null) Dim(i, now);
@@ -107,7 +120,8 @@ namespace OLEDilema
 
         void TickOther(Item i, uint now, double minutes, bool inUse)
         {
-            if (!DimOthers || inUse || Native.IsFullscreenOn(i.Bounds)) Use(i, now);
+            if (!DimOthers || inUse) Use(i, now);
+            else if (Native.IsFullscreenOn(i.Bounds)) UseAtOnce(i, now);
             else if (i.Cover != null) i.Cover.Place();
             // A video in a window there is being watched too. The sound may belong to the movie on the protected monitor, played
             // by the same browser, so the picture must also move. Asked early, because that takes a minute to find out.
@@ -143,18 +157,37 @@ namespace OLEDilema
             under = null;
         }
 
-        static void Use(Item i, uint now)
+        void Use(Item i, uint now)
         {
             i.LastUse = now;
             Undim(i);
         }
 
-        static void Undim(Item i)
+        /// <summary>For a full-screen window: nothing may stay above a game or a movie, not even for a moment.</summary>
+        void UseAtOnce(Item i, uint now)
+        {
+            if (i.Cover == null) { i.LastUse = now; return; }
+            Use(i, now);
+            DropLeaving();
+        }
+
+        void DropLeaving()
+        {
+            foreach (Leaving l in leaving) l.Cover.Dispose();
+            leaving.Clear();
+        }
+
+        void Undim(Item i)
         {
             if (i.Cover == null) return;
-            Overlay o = i.Cover;
+            Leaving l = new Leaving();
+            l.Cover = i.Cover;
+            l.Start = Native.Now();
+            l.From = Level(i, l.Start);
+            leaving.Add(l);
             i.Cover = null;
-            o.Dispose();
+            fade.Interval = 15;
+            fade.Start();
             Log.Write("Dimming removed");
         }
 
@@ -163,19 +196,34 @@ namespace OLEDilema
             i.Cover = new Overlay();
             i.Cover.ShowOn(i.Bounds);
             i.DimStart = now;
+            fade.Interval = 40;
             fade.Start();
             Log.Write(i.Other ? "Another monitor dimmed, for the movie or game" : "Dimmed: not used");
         }
 
+        /// <summary>How dark the dimming is now.</summary>
+        static double Level(Item i, uint now)
+        {
+            return Shade * Math.Max(0, Math.Min(1, Native.Diff(now, i.DimStart) / (double)FadeMs));
+        }
+
         void FadeStep()
         {
+            uint now = Native.Now();
             bool done = true;
             foreach (Item i in items)
             {
                 if (i.Cover == null) continue;
-                double t = Native.Diff(Native.Now(), i.DimStart) / (double)FadeMs;
-                i.Cover.SetAlpha(Shade * Math.Min(1, t));
-                if (t < 1) done = false;
+                i.Cover.SetAlpha(Level(i, now));
+                if (Native.Diff(now, i.DimStart) < FadeMs) done = false;
+            }
+            for (int n = leaving.Count - 1; n >= 0; n--)
+            {
+                Leaving l = leaving[n];
+                double left = 1 - Native.Diff(now, l.Start) / (double)ReturnMs;
+                if (left > 0) { l.Cover.SetAlpha(l.From * left); done = false; continue; }
+                leaving.RemoveAt(n);
+                l.Cover.Dispose();
             }
             if (done) fade.Stop();
         }
