@@ -12,14 +12,15 @@ good. OLEDilema blacks out the monitors you choose anyway, and leaves the others
 1. **Dims, then goes black** after 5 minutes without input (10 during a movie or game). On an OLED, black means the pixels
    are off. The dimming lasts 10 seconds and is a warning: move the mouse, click or press a key on that monitor
    to cancel it.
-2. **Dims to about 40% of the light after 1 minute** while you work on another monitor (5 minutes if a video
-   or game plays on it in a window, never if it is full screen). It comes back when you use it or rest the mouse on it for
+2. **Dims to about 40% of the light after 2 minutes** while you work on another monitor (5 minutes if a video
+   or game plays on it in a window, never while it plays full screen). It comes back when you use it or rest the mouse on it for
    half a second. This is a see-through dark window; the monitor's own brightness setting is not touched.
    Optionally, the other monitors are dimmed too, while a movie or a game fills a protected one and you do not use them. They
    never go black, and a monitor that plays its own video stays lit. Off by default; it is for comfort and does not protect them.
 3. **Goes black when you only work on another monitor**: 5 minutes (10 during a movie or game) without a click, scroll, key,
    controller button or clear mouse movement on the protected one. A small bump, or a mouse that only crosses it or lies
-   still on it, does not count.
+   still on it, does not count. When a movie, video or game closes, ends or is paused, the normal times start from that moment.
+   A pause is noticed within about a minute.
 4. **Real standby after 15 more minutes**, for that monitor only. Your windows stay where they are, and the monitor gets a
    chance to run its own maintenance (pixel refresh). If something stays visible above the black, such as Task Manager set
    to "Always on top", standby comes after 10 seconds.

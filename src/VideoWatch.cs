@@ -12,7 +12,8 @@ namespace OLEDilema
     /// <summary>
     /// Is a video or a game playing in a normal window on a monitor? Windows does not say it directly, so three things must be
     /// true: a program asks Windows to keep the screen on, a program plays sound, and that program has a large window there.
-    /// Only asked once the monitor is about to dim or go black. The first question is almost free and usually ends it; the
+    /// Only asked once the monitor is about to dim or go black, or while it is not used and something fills it, to notice a
+    /// pause. The first question is almost free and usually ends it; the
     /// others run rarely, on another thread, because a stuck sound driver must not stop the protection.
     /// </summary>
     internal class VideoWatch
@@ -24,6 +25,7 @@ namespace OLEDilema
         const int StuckMs = 10000;       // no answer after this long: counts as not playing
         const int Lines = 8, Step = 4;   // to see movement: this many thin lines of the monitor, every fourth pixel
         const int SampleMs = 25000;      // at least this long between two looks, so that a calm scene still changes
+        const int MovesLimit = 3;        // this many with one: plays again. Our own dimming is at most two of them
         const int StillLimit = 2;        // this many looks without any change: paused
         const int Columns = 10, Rows = 6, LargePoints = 6;      // a large window covers a tenth of the monitor
 
@@ -40,6 +42,10 @@ namespace OLEDilema
             public volatile bool Game;
             public volatile uint MovieAsked;     // only then is it worth looking for movement
             public volatile int Still;           // looks in a row without any change
+            public volatile int Moves;           // looks in a row with a change
+            public volatile uint Alive;          // the last time it surely played
+            public volatile bool Played;         // full screen: it was heard since it fills the monitor
+            public bool Paused, WhileSound;      // full screen: it stopped; WhileSound = something else of the same program is heard
             public int[] Seen;                   // the last look, used only by the check
             public uint SeenAt;
             public bool Playing;         // the last answer, for the log
@@ -59,13 +65,19 @@ namespace OLEDilema
             }
         }
 
+        /// <summary>What was heard on this monitor is over, and when it was last heard.</summary>
+        public Action<Rectangle, uint> Stopped;
+
         /// <summary>Quick enough for the main timer: gives the last known answer and starts a new check when needed.</summary>
         public bool PlayingOn(Rectangle area)
         {
             Item i = ItemFor(area);
             bool playing = Ask(i, Native.Now());
             if (playing != i.Playing) Log.Write(playing ? "A video or game may be playing in a window" : "No video or game in a window any more");
-            return i.Playing = playing;
+            bool stopped = i.Playing && !playing && i.Heard;
+            i.Playing = playing;
+            if (stopped && Stopped != null) Stopped(area, i.Alive);
+            return playing;
         }
 
         Item ItemFor(Rectangle area)
@@ -74,7 +86,7 @@ namespace OLEDilema
             if (i != null) return i;
             i = new Item();
             i.Area = area;
-            i.Started = i.Until = i.MovieAsked = Native.Now() - 10 * CheckMs;
+            i.Started = i.Until = i.MovieAsked = i.Alive = Native.Now() - 10 * CheckMs;
             items.Add(i);
             return i;
         }
@@ -88,6 +100,49 @@ namespace OLEDilema
             Item i = ItemFor(area);
             i.MovieAsked = Native.Now();
             return PlayingOn(area) && !i.Game && i.Still < StillLimit;
+        }
+
+        /// <summary>
+        /// For something that fills the monitor: true once, when it is paused or ended on its last picture. What was never heard,
+        /// like a silent game, is left alone. Noticed within about a minute, because a quiet scene is not a pause.
+        /// </summary>
+        /// <param name="since">The last time it surely played.</param>
+        public bool JustPaused(Rectangle area, out uint since)
+        {
+            Item i = ItemFor(area);
+            i.MovieAsked = Native.Now();
+            bool sound = PlayingOn(area);
+            since = i.Alive;
+            if (sound && !i.Heard) return false;         // not known yet
+            if (sound) i.Played = true;
+            if (i.Paused)
+            {
+                if ((sound && !i.WhileSound) || i.Moves >= MovesLimit) i.Paused = false;
+                return false;
+            }
+            bool still = !i.Game && i.Still >= StillLimit;
+            // Players stop asking Windows to keep the screen on when paused. If another program still asks, the picture decides.
+            if (!i.Played || (!still && (sound || ScreenKeptOn()))) return false;
+            i.Paused = true;
+            i.WhileSound = sound;
+            i.Moves = 0;
+            Log.Write("The full-screen movie or game is paused or over");
+            return true;
+        }
+
+        /// <summary>The last answer of JustPaused.</summary>
+        public bool Paused(Rectangle area)
+        {
+            return items.Exists(delegate(Item x) { return x.Area == area && x.Paused; });
+        }
+
+        /// <summary>You used it, so it may play again; or, if it does not fill the monitor any more, forget it.</summary>
+        public void Again(Rectangle area, bool gone)
+        {
+            Item i = items.Find(delegate(Item x) { return x.Area == area; });
+            if (i == null) return;
+            i.Paused = false;
+            if (gone && i.Played) { i.Played = false; i.Still = 0; }
         }
 
         /// <summary>For the menu: waits a moment for the answer.</summary>
@@ -143,8 +198,9 @@ namespace OLEDilema
                     i.Game = IsGame(program);
                     i.Program = program;
                 }
-                if (f == Found.Sound && !i.Game && Native.Diff(Native.Now(), i.MovieAsked) < 5000) LookForMovement(i);
+                if ((f == Found.Sound || i.Played) && !i.Game && Native.Diff(Native.Now(), i.MovieAsked) < 5000) LookForMovement(i);
                 uint now = Native.Now();
+                if (f == Found.Sound && (i.Game || i.Still == 0)) i.Alive = now;
                 if (f == Found.Sound) { i.Heard = true; i.Until = unchecked(now + HoldMs); }
                 else if (f == Found.Nothing && !i.Heard) i.Until = now;
             }
@@ -169,8 +225,9 @@ namespace OLEDilema
             try { seen = ReadLines(i.Area, out black); }
             catch (System.ComponentModel.Win32Exception) { i.Still = 0; return; }      // for example while Windows asks for permission
             // All black: a protected movie that cannot be read, or a dark scene. Then only the sound counts.
-            if (black || i.Seen == null || Moved(i.Seen, seen)) i.Still = 0;
-            else i.Still = i.Still + 1;
+            if (black || i.Seen == null) i.Still = 0;
+            else if (Moved(i.Seen, seen)) { i.Still = 0; i.Moves = i.Moves + 1; }
+            else { i.Still = i.Still + 1; i.Moves = 0; }
             i.Seen = seen;
             i.SeenAt = now;
             if (i.Still == StillLimit) Log.Write("The full-screen picture stands still");

@@ -52,6 +52,9 @@ namespace OLEDilema
         uint lastOledUse;         // last click, scroll, key or clear mouse movement on a protected monitor
         uint lastOledMouse;       // last mouse movement over a protected monitor
         uint lastOledClear;       // the same, but clear movement, not a bump
+        bool wasFull;             // a movie or a game filled a protected monitor at the last look
+        uint lastLook;            // when we last looked for one
+        uint endCounted;          // lastOledUse as set by the end of one, to notice real use since then
         bool unusedMode;          // going black because the work is on another monitor: activity there does not cancel the warning
         List<MonitorInfo> targets;    // cached; null = recalculate
         List<Rectangle> oledBounds = new List<Rectangle>();
@@ -95,10 +98,13 @@ namespace OLEDilema
             // would destroy this window without us knowing.
             Text = HostTitle;
             dimmer = new UnusedDimmer(video);
+            // Full screen has its own rule, because there a silent scene is not the end. See JustPaused.
+            video.Stopped = delegate(Rectangle b, uint when) { if (OnOled(b) && !Native.IsFullscreenOn(b)) MovieOver(when); };
+            dimmer.MouseStayed = delegate { lastOledUse = Native.Now(); };
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             Touch();
             // Not 0: after 25 days without a restart the Windows counter passes the halfway point and 0 would look like the future.
-            lastOledMouse = lastOledClear = moveStart = lastPadPoll = lastPadScan = lastKeepOn = lastTopmost = offWokenAt = Native.Now() - 60000;
+            lastOledMouse = lastOledClear = moveStart = lastPadPoll = lastPadScan = lastKeepOn = lastTopmost = offWokenAt = litAt = lastLook = Native.Now() - 60000;
 
             cfg = Settings.Load();
             bool sure = true, saved = true;
@@ -223,7 +229,7 @@ namespace OLEDilema
                 targets = FindTargets();
                 lost = cfg.Monitors.FindAll(delegate(string id) { return !targets.Exists(delegate(MonitorInfo m) { return m.Id == id; }); });
                 oledBounds = targets.ConvertAll(delegate(MonitorInfo m) { return m.Bounds; });
-                dimmer.SetMonitors(oledBounds);
+                dimmer.SetMonitors(oledBounds, lastOledUse);
                 if (cfg.DimOthers && targets.Count > 0)
                     foreach (Screen s in Screen.AllScreens) if (!oledBounds.Contains(s.Bounds)) dimmer.AddOthers(new[] { s.Bounds });
                 if (wear != null) wear.SetMonitors(targets);
@@ -245,26 +251,49 @@ namespace OLEDilema
             return Targets().Exists(delegate(MonitorInfo m) { return Native.IsFullscreenOn(m.Bounds); });
         }
 
-        /// <summary>Full screen or in a window.</summary>
+        /// <summary>Full screen or in a window, and not paused.</summary>
         bool VideoOnOled()
         {
-            return FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingOn(m.Bounds); });
+            return Targets().Exists(delegate(MonitorInfo m)
+            {
+                return !video.Paused(m.Bounds) && (Native.IsFullscreenOn(m.Bounds) || video.PlayingOn(m.Bounds));
+            });
         }
 
         /// <summary>A movie that really plays: full screen, with sound, moving, and not a game.</summary>
         bool MovieOnOled()
         {
             return cfg.MovieMinutes > cfg.FullscreenMinutes
-                && Targets().Exists(delegate(MonitorInfo m) { return Native.IsFullscreenOn(m.Bounds) && video.MovieOn(m.Bounds); });
+                && Targets().Exists(delegate(MonitorInfo m)
+                {
+                    return !video.Paused(m.Bounds) && Native.IsFullscreenOn(m.Bounds) && video.MovieOn(m.Bounds);
+                });
         }
 
         double LimitMinutes()
         {
-            bool longer = FullscreenOnOled() || Targets().Exists(delegate(MonitorInfo m) { return video.PlayingNow(m.Bounds); });
+            bool longer = Targets().Exists(delegate(MonitorInfo m)
+            {
+                return !video.Paused(m.Bounds) && (Native.IsFullscreenOn(m.Bounds) || video.PlayingNow(m.Bounds));
+            });
             return MovieOnOled() ? cfg.MovieMinutes : longer ? cfg.FullscreenMinutes : cfg.IdleMinutes;
         }
 
         void Touch() { lastActivity = lastOledUse = Native.Now(); }
+
+        /// <summary>
+        /// The movie, video or game closed, ended or was paused: the normal times, counted from then, otherwise it would go
+        /// black at once. Only once until you use the monitor, so it cannot go on forever.
+        /// </summary>
+        void MovieOver(uint when)
+        {
+            if (lastOledUse == endCounted) return;
+            if (Native.Diff(when, lastOledUse) > 0) lastOledUse = when;
+            if (Native.Diff(when, lastActivity) > 0) lastActivity = when;
+            endCounted = lastOledUse;
+            dimmer.CountFrom(lastOledUse);
+            Log.Write("Movie or game over: counting again");
+        }
 
         bool OnOled(Rectangle r)
         {
@@ -349,7 +378,7 @@ namespace OLEDilema
         void Tick()
         {
             uint now = Native.Now();
-            if (pauseMs > 0 && now - pauseStart >= pauseMs) pauseMs = 0;
+            if (pauseMs > 0 && now - pauseStart >= pauseMs) Resume("the time is up");
             SetPadMode();
             PollGamepads(now);
             bool unexplained = UnexplainedInput(now);
@@ -381,7 +410,22 @@ namespace OLEDilema
                 int still = Native.Diff(now, lastOledClear);
                 bool mouseOn = still >= 0 && still < 2 * WatchTick && CursorOnOled();
                 if (mouseOn && still >= RestMs) lastOledUse = lastOledClear;
-                dimmer.DimOthers = cfg.DimOthers && FullscreenOnOled();
+                // Just used: the countdowns are fresh, so there is nothing to look for.
+                bool away = Math.Max(IdleMs(), Native.Diff(now, lastOledUse)) >= 10000;
+                // Its end must be noticed at once, its start not.
+                bool look = cfg.DimOthers || (away && (wasFull || Native.Diff(now, lastLook) >= 10000));
+                if (look) lastLook = now;
+                bool fills = look && FullscreenOnOled();
+                if (away && wasFull && !fills) MovieOver(now);
+                wasFull = fills;
+                if (look || !away) foreach (Rectangle b in oledBounds)
+                {
+                    uint since;
+                    if (!away) video.Again(b, false);
+                    else if (!fills || !Native.IsFullscreenOn(b)) video.Again(b, true);
+                    else if (video.JustPaused(b, out since)) MovieOver(since);
+                }
+                dimmer.DimOthers = cfg.DimOthers && fills;
                 if (cfg.DimMinutes > 0 || cfg.DimOthers) dimmer.Tick(now, cfg.DimMinutes, cfg.FullscreenMinutes / 2, ActiveWindowArea());
                 input.Period = dimmer.Active ? InputReader.Medium : InputReader.Slow;     // a click must light it at once
                 // "Is a movie or a game on it?" is only checked once the shortest interval has already passed.
@@ -395,7 +439,7 @@ namespace OLEDilema
                 if (full && longest >= FadeStart(cfg.FullscreenMinutes) - MovieLeadMs) MovieOnOled();
                 idleDue = IdleMs() >= FadeStart(full ? cfg.FullscreenMinutes : cfg.IdleMinutes);
                 // A movie on the OLED while you work elsewhere gets at least the movie time.
-                unusedDue = unusedDue && (!full || Native.Diff(now, lastOledUse) >= FadeStart(cfg.FullscreenMinutes));
+                unusedDue = unusedDue && Native.Diff(now, lastOledUse) >= FadeStart(full ? cfg.FullscreenMinutes : cfg.UnusedMinutes);
                 if ((idleDue || unusedDue) && MovieOnOled())
                 {
                     idleDue = IdleMs() >= FadeStart(cfg.MovieMinutes);
@@ -709,7 +753,7 @@ namespace OLEDilema
             if (!button && moveSum < 8) return;
             lastActivity = now;
             if (button) dimmer.Used(CursorArea());
-            else if (moveSum >= ClearMove) dimmer.MouseAt(CursorArea().Location);
+            else if (moveSum >= ClearMove) dimmer.MouseAt(CursorArea().Location, Native.Diff(now, lastOledUse) < 10000);
             if (CursorOnOled())
             {
                 lastOledMouse = now;
@@ -839,7 +883,7 @@ namespace OLEDilema
         {
             targets = null;
             missing = missingDone = false;
-            dimmer.Clear();
+            dimmer.Hide();         // not use: otherwise it would stay lit now and then go black without dimming first
             if (!locked) MonitorControl.Restore();     // a monitor disconnected while dimmed may be back
             if (state != State.Black) MonitorControl.CheckAwake(cfg.Monitors);      // or while in standby
             if (state == State.Fading) Wake("monitor configuration changed");
@@ -869,6 +913,7 @@ namespace OLEDilema
             Wake("resume from sleep");
             if (!locked) MonitorControl.Restore();
             Touch();
+            dimmer.Clear();
         }
 
         // ---------------------------------------------------------------- commands

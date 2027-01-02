@@ -16,6 +16,7 @@ namespace OLEDilema
         const int FadeMs = 1500;
         const int ReturnMs = 300;        // back to full light: gentle, but never in your way
         const int RestMs = 350;          // the mouse must stay this long: it often just crosses the middle monitor
+        const double OthersMinutes = 2;  // for the other monitors, if the protected ones are not dimmed
         const double Shade = 0.33;       // lets through about 42% of the light, because brightness is not linear
 
         class Item
@@ -59,26 +60,30 @@ namespace OLEDilema
         /// <summary>A movie or a game fills a protected monitor now, and the option for the others is on.</summary>
         public bool DimOthers;
 
+        /// <summary>The mouse stayed on a protected monitor: that is use, also for the countdown to black.</summary>
+        public Action MouseStayed;
+
         /// <summary>The protected monitors, again after every change.</summary>
-        public void SetMonitors(List<Rectangle> monitors)
+        /// <param name="lastUse">The same moment from which black is counted, so that dimming always comes first.</param>
+        public void SetMonitors(List<Rectangle> monitors, uint lastUse)
         {
-            Clear();
+            Hide();
             items.Clear();
-            foreach (Rectangle b in monitors) Add(b, false);
+            foreach (Rectangle b in monitors) Add(b, false, lastUse);
         }
 
         /// <summary>The unprotected ones; called after SetMonitors, only if the option is on.</summary>
         public void AddOthers(IEnumerable<Rectangle> monitors)
         {
-            foreach (Rectangle b in monitors) Add(b, true);
+            foreach (Rectangle b in monitors) Add(b, true, Native.Now());
         }
 
-        void Add(Rectangle bounds, bool other)
+        void Add(Rectangle bounds, bool other, uint lastUse)
         {
             Item i = new Item();
             i.Bounds = bounds;
             i.Other = other;
-            i.LastUse = Native.Now();
+            i.LastUse = lastUse;
             items.Add(i);
         }
 
@@ -86,7 +91,14 @@ namespace OLEDilema
         public void Clear()
         {
             uint now = Native.Now();
-            foreach (Item i in items) Use(i, now);
+            foreach (Item i in items) i.LastUse = now;
+            Hide();
+        }
+
+        /// <summary>Removes the dimming everywhere, at once, without counting it as use.</summary>
+        public void Hide()
+        {
+            foreach (Item i in items) Undim(i);
             DropLeaving();
             fade.Stop();
             under = null;
@@ -104,17 +116,19 @@ namespace OLEDilema
             bool alone = Screen.AllScreens.Length < 2;
             foreach (Item i in items)
             {
-                bool inUse = alone || i.Bounds.IntersectsWith(focus);
-                if (i.Other) { TickOther(i, now, minutes > 0 ? minutes : 1, inUse); continue; }
+                bool paused = video.Paused(i.Bounds);      // nothing to read there, even if its window is the active one
+                bool inUse = alone || (i.Bounds.IntersectsWith(focus) && !paused);
+                if (i.Other) { TickOther(i, now, minutes > 0 ? minutes : OthersMinutes, inUse); continue; }
                 if (minutes <= 0) { Undim(i); continue; }
                 if (!inUse && i.Cover == null && Native.Diff(now, i.LastUse) < minutes * 60000) continue;
                 // A movie or a game on it is being watched, even if you work elsewhere meanwhile.
                 if (inUse) Use(i, now);
-                else if (Native.IsFullscreenOn(i.Bounds)) UseAtOnce(i, now);
+                else if (!paused && Native.IsFullscreenOn(i.Bounds)) UseAtOnce(i, now);
                 // In a window, the rest of the picture stands still, so it only dims later. The time already passed counts.
-                else if (Native.Diff(now, i.LastUse) < videoMinutes * 60000 && video.PlayingOn(i.Bounds)) Undim(i);
-                else if (i.Cover == null) Dim(i, now);
-                else i.Cover.Place();
+                else if (Native.Diff(now, i.LastUse) < videoMinutes * 60000 && !paused && video.PlayingOn(i.Bounds)) Undim(i);
+                else if (i.Cover != null) i.Cover.Place();
+                // Asked again, because a video that has just ended starts the countdown again.
+                else if (Native.Diff(now, i.LastUse) >= minutes * 60000) Dim(i, now);
             }
         }
 
@@ -136,8 +150,15 @@ namespace OLEDilema
             foreach (Item i in items) if (i.Bounds.IntersectsWith(area)) Use(i, now);
         }
 
+        /// <summary>A movie ended on the protected monitors: count from then. What is dimmed already stays so.</summary>
+        public void CountFrom(uint when)
+        {
+            foreach (Item i in items) if (!i.Other && i.Cover == null) i.LastUse = when;
+        }
+
         /// <summary>The mouse moved clearly, not just a bump, and is here now.</summary>
-        public void MouseAt(Point p)
+        /// <param name="counted">The countdown to black has just started again, so that one does not need it.</param>
+        public void MouseAt(Point p, bool counted)
         {
             Item at = items.Find(delegate(Item i) { return i.Bounds.Contains(p); });
             if (at == under) return;
@@ -145,7 +166,7 @@ namespace OLEDilema
             rest.Stop();
             if (at == null) return;
             // While it is lit and was just used there is nothing to do.
-            if (at.Cover == null && Native.Diff(Native.Now(), at.LastUse) < 10000) under = null;
+            if (at.Cover == null && (counted || at.Other) && Native.Diff(Native.Now(), at.LastUse) < 10000) under = null;
             else rest.Start();
         }
 
@@ -153,7 +174,11 @@ namespace OLEDilema
         {
             rest.Stop();
             Native.POINT p;
-            if (under != null && Native.GetCursorPos(out p) && under.Bounds.Contains(p.X, p.Y)) Use(under, Native.Now());
+            if (under != null && Native.GetCursorPos(out p) && under.Bounds.Contains(p.X, p.Y))
+            {
+                Use(under, Native.Now());
+                if (!under.Other && MouseStayed != null) MouseStayed();
+            }
             under = null;
         }
 

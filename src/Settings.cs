@@ -15,7 +15,7 @@ namespace OLEDilema
         public double FullscreenMinutes = 10;   // movie or game
         public double MovieMinutes = 0;         // full-screen movie while it plays with sound; 0 = no difference
         public double UnusedMinutes = 5;       // working only on other monitors; 0 = disabled
-        public double DimMinutes = 1;           // lower brightness while you use another monitor; 0 = disabled
+        public double DimMinutes = 2;           // lower brightness while you use another monitor; 0 = disabled
         public int FadeSeconds = 10;            // warning: dims gradually
         public bool Standby = true;             // after this many minutes in black, the protected monitor enters standby
         public double StandbyMinutes = 15;      // 0 = immediately
